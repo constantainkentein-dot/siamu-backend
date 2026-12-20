@@ -1,8 +1,3 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -10,4 +5,520 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// ============================================================================
+// Enums
+// ============================================================================
+
+enum PeranPengguna {
+  pemilik
+  staf
+  agen
+
+  @@map("peran_pengguna")
+}
+
+enum SatuanDasar {
+  gram
+  ml
+  pcs
+
+  @@map("satuan_dasar")
+}
+
+enum TipeImporStok {
+  manual
+  csv
+  foto_nota
+
+  @@map("tipe_impor_stok")
+}
+
+enum StatusImporStok {
+  diproses
+  menunggu_konfirmasi
+  dikonfirmasi
+  ditolak
+
+  @@map("status_impor_stok")
+}
+
+enum TipeMutasiStok {
+  masuk
+  pakai
+  buang
+  koreksi
+
+  @@map("tipe_mutasi_stok")
+}
+
+enum MetodeHpp {
+  fefo
+  rata_rata_tertimbang
+  harga_beli_terakhir
+
+  @@map("metode_hpp")
+}
+
+enum StatusMenuHarian {
+  draft
+  menunggu_approval
+  disetujui
+  dipublikasi
+  ditolak
+
+  @@map("status_menu_harian")
+}
+
+enum StatusPesanan {
+  draft
+  menunggu_approval
+  disetujui
+  terkirim
+  diterima
+  dibatalkan
+  ditolak
+
+  @@map("status_pesanan")
+}
+
+enum StatusPermintaanUbahHarga {
+  draft
+  menunggu_approval
+  disetujui
+  diterapkan
+  ditolak
+  dibatalkan
+
+  @@map("status_permintaan_ubah_harga")
+}
+
+enum KanalKonten {
+  wa
+  story
+
+  @@map("kanal_konten")
+}
+
+enum StatusKontenMenu {
+  draft
+  menunggu_approval
+  disetujui
+  dipublikasi
+
+  @@map("status_konten_menu")
+}
+
+enum JenisApproval {
+  kirim_pesanan
+  ubah_harga
+  publikasi_menu
+
+  @@map("jenis_approval")
+}
+
+enum StatusApproval {
+  menunggu
+  disetujui
+  ditolak
+  revisi
+  kedaluwarsa
+
+  @@map("status_approval")
+}
+
+// ============================================================================
+// 1. Pengguna & Pengaturan
+// ============================================================================
+
+model Pengguna {
+  id         String   @id @default(uuid()) @db.Uuid
+  nama       String   @db.VarChar(120)
+  peran      PeranPengguna
+  kontak     String?  @db.VarChar(120)
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  imporStok  ImporStok[]
+  approvals  Approval[]
+  agentRuns  AgentRun[]
+  pengaturan Pengaturan[]
+
+  @@map("pengguna")
+}
+
+model Pengaturan {
+  kunci      String   @id @db.VarChar(100)
+  nilai      Json
+  diubahOleh String?  @map("diubah_oleh") @db.Uuid
+  diubahPada DateTime @default(now()) @map("diubah_pada") @db.Timestamptz
+
+  pengubah Pengguna? @relation(fields: [diubahOleh], references: [id], onDelete: SetNull)
+
+  @@map("pengaturan")
+}
+
+// ============================================================================
+// 2. Modul Stok & Bahan
+// ============================================================================
+
+model Bahan {
+  id                     String      @id @default(uuid()) @db.Uuid
+  nama                   String      @db.VarChar(150)
+  kategori               String?     @db.VarChar(80)
+  satuanDasar            SatuanDasar @map("satuan_dasar")
+  stokMinimum            Decimal     @default(0) @map("stok_minimum") @db.Decimal(14, 4)
+  umurSimpanDefaultHari  Int?        @map("umur_simpan_default_hari")
+  aktif                  Boolean     @default(true)
+
+  aliases        BahanAlias[]
+  batches        BatchStok[]
+  resepItems     ResepItem[]
+  hargaSuppliers HargaSupplier[]
+  usulanRestocks UsulanRestock[]
+  pesananItems   PesananItem[]
+
+  @@map("bahan")
+}
+
+model BahanAlias {
+  id      String @id @default(uuid()) @db.Uuid
+  bahanId String @map("bahan_id") @db.Uuid
+  alias   String @db.VarChar(150)
+
+  bahan Bahan @relation(fields: [bahanId], references: [id], onDelete: Cascade)
+
+  @@unique([bahanId, alias])
+  @@index([alias])
+  @@map("bahan_alias")
+}
+
+model ImporStok {
+  id             String          @id @default(uuid()) @db.Uuid
+  penggunaId     String          @map("pengguna_id") @db.Uuid
+  tipe           TipeImporStok
+  fileUrl        String?         @map("file_url")
+  hasilEkstraksi Json?           @map("hasil_ekstraksi")
+  status         StatusImporStok @default(diproses)
+  dibuatPada     DateTime        @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  pengguna Pengguna    @relation(fields: [penggunaId], references: [id], onDelete: Restrict)
+  batches  BatchStok[]
+
+  @@index([penggunaId])
+  @@map("impor_stok")
+}
+
+model Supplier {
+  id           String  @id @default(uuid()) @db.Uuid
+  nama         String  @db.VarChar(150)
+  kontakWa     String? @map("kontak_wa") @db.VarChar(60)
+  leadTimeHari Int     @default(0) @map("lead_time_hari")
+  minimumOrder Decimal @default(0) @map("minimum_order") @db.Decimal(14, 2)
+  aktif        Boolean @default(true)
+
+  batches            BatchStok[]
+  hargaSuppliers     HargaSupplier[]
+  usulanRestockOpsis UsulanRestockOpsi[]
+  pesanans           Pesanan[]
+
+  @@map("supplier")
+}
+
+model BatchStok {
+  id                   String    @id @default(uuid()) @db.Uuid
+  bahanId              String    @map("bahan_id") @db.Uuid
+  imporId              String?   @map("impor_id") @db.Uuid
+  qtyAwal              Decimal   @map("qty_awal") @db.Decimal(14, 4)
+  qtySisa              Decimal   @map("qty_sisa") @db.Decimal(14, 4)
+  hargaPerSatuanDasar  Decimal   @map("harga_per_satuan_dasar") @db.Decimal(14, 4)
+  tglMasuk             DateTime  @default(now()) @map("tgl_masuk") @db.Date
+  tglKedaluwarsa       DateTime? @map("tgl_kedaluwarsa") @db.Date
+  kedaluwarsaEstimasi  Boolean   @default(false) @map("kedaluwarsa_estimasi")
+  supplierId           String?   @map("supplier_id") @db.Uuid
+
+  bahan    Bahan        @relation(fields: [bahanId], references: [id], onDelete: Restrict)
+  impor    ImporStok?   @relation(fields: [imporId], references: [id], onDelete: SetNull)
+  supplier Supplier?    @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  mutasi   MutasiStok[]
+
+  @@index([bahanId, tglKedaluwarsa])
+  @@map("batch_stok")
+}
+
+model MutasiStok {
+  id            String         @id @default(uuid()) @db.Uuid
+  batchId       String         @map("batch_id") @db.Uuid
+  tipe          TipeMutasiStok
+  qty           Decimal        @db.Decimal(14, 4)
+  referensiTipe String?        @map("referensi_tipe") @db.VarChar(60)
+  referensiId   String?        @map("referensi_id") @db.Uuid
+  dibuatPada    DateTime       @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  batch BatchStok @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([batchId])
+  @@map("mutasi_stok")
+}
+
+// ============================================================================
+// 3. Modul Menu, Resep, HPP & Menu Harian
+// ============================================================================
+
+model Menu {
+  id               String  @id @default(uuid()) @db.Uuid
+  nama             String  @db.VarChar(150)
+  kategori         String? @db.VarChar(80)
+  jumlahPorsiResep Int     @default(1) @map("jumlah_porsi_resep")
+  hargaJual        Decimal @map("harga_jual") @db.Decimal(14, 2)
+  targetMarginPct  Decimal @default(0) @map("target_margin_pct") @db.Decimal(6, 2)
+  aktif            Boolean @default(true)
+
+  resepItems           ResepItem[]
+  snapshotHpps         SnapshotHpp[]
+  menuHarianItems      MenuHarianItem[]
+  permintaanUbahHargas PermintaanUbahHarga[]
+
+  @@map("menu")
+}
+
+model ResepItem {
+  id          String      @id @default(uuid()) @db.Uuid
+  menuId      String      @map("menu_id") @db.Uuid
+  bahanId     String      @map("bahan_id") @db.Uuid
+  qty         Decimal     @db.Decimal(14, 4)
+  satuanDasar SatuanDasar @map("satuan_dasar")
+  susutPct    Decimal     @default(0) @map("susut_pct") @db.Decimal(6, 2)
+
+  menu  Menu  @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  bahan Bahan @relation(fields: [bahanId], references: [id], onDelete: Restrict)
+
+  @@unique([menuId, bahanId])
+  @@map("resep_item")
+}
+
+model SnapshotHpp {
+  id        String    @id @default(uuid()) @db.Uuid
+  menuId    String    @map("menu_id") @db.Uuid
+  tanggal   DateTime  @default(now()) @db.Date
+  metode    MetodeHpp
+  hpp       Decimal   @db.Decimal(14, 2)
+  hargaJual Decimal   @map("harga_jual") @db.Decimal(14, 2)
+  marginRp  Decimal   @map("margin_rp") @db.Decimal(14, 2)
+  marginPct Decimal   @map("margin_pct") @db.Decimal(6, 2)
+  rincian   Json
+
+  menu Menu @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@index([menuId, tanggal])
+  @@map("snapshot_hpp")
+}
+
+model MenuHarian {
+  id                        String           @id @default(uuid()) @db.Uuid
+  tanggal                   DateTime         @db.Date
+  status                    StatusMenuHarian @default(draft)
+  alasanStrategi            String?          @map("alasan_strategi")
+  estimasiLimbahDihindariRp Decimal          @default(0) @map("estimasi_limbah_dihindari_rp") @db.Decimal(14, 2)
+
+  items          MenuHarianItem[]
+  usulanRestocks UsulanRestock[]
+  kontenMenus    KontenMenu[]
+
+  @@index([tanggal])
+  @@map("menu_harian")
+}
+
+model MenuHarianItem {
+  id              String   @id @default(uuid()) @db.Uuid
+  menuHarianId    String   @map("menu_harian_id") @db.Uuid
+  menuId          String   @map("menu_id") @db.Uuid
+  targetPorsi     Int      @map("target_porsi")
+  skor            Decimal? @db.Decimal(10, 4)
+  alasan          String?
+  batchPenyelamat Json?    @map("batch_penyelamat")
+
+  menuHarian MenuHarian @relation(fields: [menuHarianId], references: [id], onDelete: Cascade)
+  menu       Menu       @relation(fields: [menuId], references: [id], onDelete: Restrict)
+
+  @@unique([menuHarianId, menuId])
+  @@map("menu_harian_item")
+}
+
+// ============================================================================
+// 4. Modul Supplier, Restock & Pesanan (PO)
+// ============================================================================
+
+model HargaSupplier {
+  id                    String   @id @default(uuid()) @db.Uuid
+  supplierId            String   @map("supplier_id") @db.Uuid
+  bahanId               String   @map("bahan_id") @db.Uuid
+  harga                 Decimal  @db.Decimal(14, 2)
+  satuanKemasan         String   @map("satuan_kemasan") @db.VarChar(60)
+  isiKemasanSatuanDasar Decimal  @map("isi_kemasan_satuan_dasar") @db.Decimal(14, 4)
+  berlakuDari           DateTime @default(now()) @map("berlaku_dari") @db.Date
+  sumber                String?  @db.VarChar(80)
+
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  bahan    Bahan    @relation(fields: [bahanId], references: [id], onDelete: Cascade)
+
+  @@index([supplierId, bahanId])
+  @@map("harga_supplier")
+}
+
+model UsulanRestock {
+  id           String   @id @default(uuid()) @db.Uuid
+  menuHarianId String   @map("menu_harian_id") @db.Uuid
+  bahanId      String   @map("bahan_id") @db.Uuid
+  qtyKurang    Decimal  @map("qty_kurang") @db.Decimal(14, 4)
+  dibuatPada   DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  menuHarian MenuHarian          @relation(fields: [menuHarianId], references: [id], onDelete: Cascade)
+  bahan      Bahan               @relation(fields: [bahanId], references: [id], onDelete: Restrict)
+  opsi       UsulanRestockOpsi[]
+
+  @@index([menuHarianId])
+  @@map("usulan_restock")
+}
+
+model UsulanRestockOpsi {
+  id          String  @id @default(uuid()) @db.Uuid
+  usulanId    String  @map("usulan_id") @db.Uuid
+  supplierId  String  @map("supplier_id") @db.Uuid
+  qtyOrder    Decimal @map("qty_order") @db.Decimal(14, 4)
+  hargaSatuan Decimal @map("harga_satuan") @db.Decimal(14, 2)
+  total       Decimal @db.Decimal(14, 2)
+  peringkat   Int
+  dipilih     Boolean @default(false)
+
+  usulan   UsulanRestock @relation(fields: [usulanId], references: [id], onDelete: Cascade)
+  supplier Supplier      @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+
+  @@index([usulanId])
+  @@map("usulan_restock_opsi")
+}
+
+model Pesanan {
+  id             String        @id @default(uuid()) @db.Uuid
+  supplierId     String        @map("supplier_id") @db.Uuid
+  status         StatusPesanan @default(draft)
+  total          Decimal       @default(0) @db.Decimal(14, 2)
+  teksPesanan    String?       @map("teks_pesanan")
+  dibuatOlehAgen Boolean       @default(true) @map("dibuat_oleh_agen")
+  dibuatPada     DateTime      @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  supplier Supplier      @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  items    PesananItem[]
+
+  @@index([supplierId, status])
+  @@map("pesanan")
+}
+
+model PesananItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  pesananId   String  @map("pesanan_id") @db.Uuid
+  bahanId     String  @map("bahan_id") @db.Uuid
+  qty         Decimal @db.Decimal(14, 4)
+  satuan      String  @db.VarChar(60)
+  hargaSatuan Decimal @map("harga_satuan") @db.Decimal(14, 2)
+  subtotal    Decimal @db.Decimal(14, 2)
+
+  pesanan Pesanan @relation(fields: [pesananId], references: [id], onDelete: Cascade)
+  bahan   Bahan   @relation(fields: [bahanId], references: [id], onDelete: Restrict)
+
+  @@index([pesananId])
+  @@map("pesanan_item")
+}
+
+// ============================================================================
+// 5. Modul Harga Jual, Konten & HITL Approval
+// ============================================================================
+
+model PermintaanUbahHarga {
+  id            String                    @id @default(uuid()) @db.Uuid
+  menuId        String                    @map("menu_id") @db.Uuid
+  hargaLama     Decimal                   @map("harga_lama") @db.Decimal(14, 2)
+  hargaBaru     Decimal                   @map("harga_baru") @db.Decimal(14, 2)
+  marginBaruPct Decimal                   @map("margin_baru_pct") @db.Decimal(6, 2)
+  alasan        String?
+  status        StatusPermintaanUbahHarga @default(draft)
+  dibuatPada    DateTime                  @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  menu Menu @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@index([menuId])
+  @@map("permintaan_ubah_harga")
+}
+
+model KontenMenu {
+  id              String           @id @default(uuid()) @db.Uuid
+  menuHarianId    String           @map("menu_harian_id") @db.Uuid
+  kanal           KanalKonten
+  gaya            String           @db.VarChar(60)
+  versi           Int              @default(1)
+  teks            String
+  status          StatusKontenMenu @default(draft)
+  dipublikasiPada DateTime?        @map("dipublikasi_pada") @db.Timestamptz
+
+  menuHarian MenuHarian @relation(fields: [menuHarianId], references: [id], onDelete: Cascade)
+
+  @@index([menuHarianId])
+  @@map("konten_menu")
+}
+
+model Approval {
+  id              String         @id @default(uuid()) @db.Uuid
+  jenis           JenisApproval
+  targetTipe      String         @map("target_tipe") @db.VarChar(60)
+  targetId        String         @map("target_id") @db.Uuid
+  payloadSnapshot Json           @map("payload_snapshot")
+  payloadHash     String         @map("payload_hash") @db.VarChar(128)
+  status          StatusApproval @default(menunggu)
+  dimintaPada     DateTime       @default(now()) @map("diminta_pada") @db.Timestamptz
+  berlakuSampai   DateTime       @map("berlaku_sampai") @db.Timestamptz
+  diputuskanOleh  String?        @map("diputuskan_oleh") @db.Uuid
+  diputuskanPada  DateTime?      @map("diputuskan_pada") @db.Timestamptz
+  catatan         String?
+
+  pemutus Pengguna? @relation(fields: [diputuskanOleh], references: [id], onDelete: Restrict)
+
+  @@index([targetTipe, targetId])
+  @@index([status])
+  @@map("approval")
+}
+
+// ============================================================================
+// 6. Modul Audit Log Agen (Append-only)
+// ============================================================================
+
+model AgentRun {
+  id         String    @id @default(uuid()) @db.Uuid
+  penggunaId String    @map("pengguna_id") @db.Uuid
+  pemicu     String    @db.VarChar(120)
+  mulai      DateTime  @default(now()) @db.Timestamptz
+  selesai    DateTime? @db.Timestamptz
+  status     String    @db.VarChar(40)
+
+  pengguna  Pengguna      @relation(fields: [penggunaId], references: [id], onDelete: Restrict)
+  toolCalls ToolCallLog[]
+
+  @@index([penggunaId])
+  @@map("agent_run")
+}
+
+model ToolCallLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  runId      String   @map("run_id") @db.Uuid
+  namaTool   String   @map("nama_tool") @db.VarChar(100)
+  input      Json
+  output     Json?
+  status     String   @db.VarChar(40)
+  durasiMs   Int      @default(0) @map("durasi_ms")
+  dibuatPada DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  run AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId])
+  @@map("tool_call_log")
 }

@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: siamu-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: siamu
+      POSTGRES_PASSWORD: siamu!Database
+      POSTGRES_DB: siamu_db
+    ports:
+      - '5432:5432'
+    volumes:
+      - siamu_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U siamu -d siamu_db']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  siamu_pgdata:
