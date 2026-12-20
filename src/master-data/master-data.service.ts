@@ -1,0 +1,238 @@
+import { Injectable } from '@nestjs/common';
+import { z } from 'zod';
+import { DomainException } from '../common/exceptions/domain.exception.js';
+import { getJakartaDateString, parseDateOnly } from '../common/utils/date.util.js';
+import { SatuanDasar } from '../generated/prisma/enums.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  addAliasSchema,
+  addHargaSupplierSchema,
+  addKonversiSchema,
+  createBahanSchema,
+  createMenuSchema,
+  createSupplierSchema,
+  updateBahanSchema,
+  updateMenuSchema,
+  updateSupplierSchema,
+  upsertResepSchema,
+} from './master-data.schemas.js';
+
+@Injectable()
+export class MasterDataService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  // --- Bahan ---
+  listBahan(limit = 50, cursor?: string) {
+    return this.prisma.bahan.findMany({
+      take: limit,
+      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+      include: { aliases: true, konversi: true },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  createBahan(dto: z.infer<typeof createBahanSchema>) {
+    return this.prisma.bahan.create({
+      data: {
+        nama: dto.nama,
+        kategori: dto.kategori ?? null,
+        satuanDasar: dto.satuanDasar as SatuanDasar,
+        stokMinimum: dto.stokMinimum,
+        umurSimpanDefaultHari: dto.umurSimpanDefaultHari ?? null,
+      },
+      include: { aliases: true, konversi: true },
+    });
+  }
+
+  async updateBahan(
+    id: string,
+    dto: z.infer<typeof updateBahanSchema>,
+    expectedVersion: number,
+  ) {
+    const existing = await this.prisma.bahan.findUnique({ where: { id } });
+    if (!existing) throw new DomainException('NOT_FOUND', 'Bahan tidak ditemukan');
+    if (existing.version !== expectedVersion) {
+      throw new DomainException('VERSION_CONFLICT', 'Versi bahan tidak cocok');
+    }
+
+    return this.prisma.bahan.update({
+      where: { id },
+      data: {
+        ...dto,
+        version: { increment: 1 },
+      },
+      include: { aliases: true, konversi: true },
+    });
+  }
+
+  async addBahanAlias(bahanId: string, dto: z.infer<typeof addAliasSchema>) {
+    const existing = await this.prisma.bahan.findUnique({ where: { id: bahanId } });
+    if (!existing) throw new DomainException('NOT_FOUND', 'Bahan tidak ditemukan');
+
+    return this.prisma.bahanAlias.upsert({
+      where: {
+        bahanId_alias: { bahanId, alias: dto.alias.toLowerCase() },
+      },
+      create: { bahanId, alias: dto.alias.toLowerCase() },
+      update: {},
+    });
+  }
+
+  async addBahanKonversi(
+    bahanId: string,
+    dto: z.infer<typeof addKonversiSchema>,
+  ) {
+    const existing = await this.prisma.bahan.findUnique({ where: { id: bahanId } });
+    if (!existing) throw new DomainException('NOT_FOUND', 'Bahan tidak ditemukan');
+
+    return this.prisma.konversiSatuan.upsert({
+      where: {
+        bahanId_satuan: { bahanId, satuan: dto.satuan.toLowerCase() },
+      },
+      create: {
+        bahanId,
+        satuan: dto.satuan.toLowerCase(),
+        faktorKeDasar: dto.faktorKeDasar,
+      },
+      update: { faktorKeDasar: dto.faktorKeDasar },
+    });
+  }
+
+  // --- Menu & Resep ---
+  listMenu(limit = 50, cursor?: string) {
+    return this.prisma.menu.findMany({
+      take: limit,
+      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+      include: { resepItems: { include: { bahan: true } } },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  createMenu(dto: z.infer<typeof createMenuSchema>) {
+    return this.prisma.menu.create({
+      data: {
+        nama: dto.nama,
+        kategori: dto.kategori ?? null,
+        jumlahPorsiResep: dto.jumlahPorsiResep,
+        hargaJual: dto.hargaJual,
+        targetMarginPct: dto.targetMarginPct,
+      },
+      include: { resepItems: true },
+    });
+  }
+
+  async updateMenu(
+    id: string,
+    dto: z.infer<typeof updateMenuSchema>,
+    expectedVersion: number,
+  ) {
+    const existing = await this.prisma.menu.findUnique({ where: { id } });
+    if (!existing) throw new DomainException('NOT_FOUND', 'Menu tidak ditemukan');
+    if (existing.version !== expectedVersion) {
+      throw new DomainException('VERSION_CONFLICT', 'Versi menu tidak cocok');
+    }
+
+    return this.prisma.menu.update({
+      where: { id },
+      data: {
+        ...dto,
+        version: { increment: 1 },
+      },
+      include: { resepItems: true },
+    });
+  }
+
+  async upsertResep(menuId: string, dto: z.infer<typeof upsertResepSchema>) {
+    const menu = await this.prisma.menu.findUnique({ where: { id: menuId } });
+    if (!menu) throw new DomainException('NOT_FOUND', 'Menu tidak ditemukan');
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.resepItem.deleteMany({ where: { menuId } });
+      await tx.resepItem.createMany({
+        data: dto.items.map((item) => ({
+          menuId,
+          bahanId: item.bahanId,
+          qty: item.qty,
+          satuanDasar: item.satuanDasar as SatuanDasar,
+          susutPct: item.susutPct,
+        })),
+      });
+      return tx.menu.findUnique({
+        where: { id: menuId },
+        include: { resepItems: { include: { bahan: true } } },
+      });
+    });
+  }
+
+  // --- Supplier & Harga Supplier ---
+  listSupplier(limit = 50, cursor?: string) {
+    return this.prisma.supplier.findMany({
+      take: limit,
+      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+      include: { hargaSuppliers: { include: { bahan: true } } },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  createSupplier(dto: z.infer<typeof createSupplierSchema>) {
+    return this.prisma.supplier.create({
+      data: {
+        nama: dto.nama,
+        kontakWa: dto.kontakWa ?? null,
+        leadTimeHari: dto.leadTimeHari,
+        minimumOrder: dto.minimumOrder,
+        biayaKirim: dto.biayaKirim,
+      },
+    });
+  }
+
+  async updateSupplier(
+    id: string,
+    dto: z.infer<typeof updateSupplierSchema>,
+    expectedVersion: number,
+  ) {
+    const existing = await this.prisma.supplier.findUnique({ where: { id } });
+    if (!existing) {
+      throw new DomainException('NOT_FOUND', 'Supplier tidak ditemukan');
+    }
+    if (existing.version !== expectedVersion) {
+      throw new DomainException('VERSION_CONFLICT', 'Versi supplier tidak cocok');
+    }
+
+    return this.prisma.supplier.update({
+      where: { id },
+      data: {
+        ...dto,
+        version: { increment: 1 },
+      },
+    });
+  }
+
+  async addHargaSupplier(
+    supplierId: string,
+    dto: z.infer<typeof addHargaSupplierSchema>,
+  ) {
+    const supplier = await this.prisma.supplier.findUnique({
+      where: { id: supplierId },
+    });
+    if (!supplier) {
+      throw new DomainException('NOT_FOUND', 'Supplier tidak ditemukan');
+    }
+
+    const berlakuDari = parseDateOnly(
+      dto.berlakuDari ?? getJakartaDateString(),
+    );
+
+    return this.prisma.hargaSupplier.create({
+      data: {
+        supplierId,
+        bahanId: dto.bahanId,
+        harga: dto.harga,
+        satuanKemasan: dto.satuanKemasan,
+        isiKemasanSatuanDasar: dto.isiKemasanSatuanDasar,
+        berlakuDari,
+        sumber: dto.sumber ?? 'manual',
+      },
+    });
+  }
+}

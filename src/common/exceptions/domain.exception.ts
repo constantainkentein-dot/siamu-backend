@@ -1,0 +1,54 @@
+import { HttpException, HttpStatus } from '@nestjs/common';
+
+export type ErrorCode =
+  | 'VALIDATION_FAILED'
+  | 'UNIT_UNKNOWN'
+  | 'INGREDIENT_UNMATCHED'
+  | 'EXPIRY_IN_PAST'
+  | 'DUPLICATE_SUSPECTED'
+  | 'INSUFFICIENT_STOCK'
+  | 'COST_INCOMPLETE'
+  | 'MIN_ORDER_NOT_MET'
+  | 'MENU_DATE_EXISTS'
+  | 'APPROVAL_REQUIRED'
+  | 'APPROVAL_EXPIRED'
+  | 'APPROVAL_HASH_MISMATCH'
+  | 'FORBIDDEN_ROLE'
+  | 'STATE_CONFLICT'
+  | 'VERSION_CONFLICT'
+  | 'IDEMPOTENCY_CONFLICT'
+  | 'RATE_LIMITED'
+  | 'NOT_FOUND'
+  | 'UNAUTHORIZED';
+
+const ERROR_STATUS_MAP: Record<ErrorCode, number> = {
+  VALIDATION_FAILED: HttpStatus.UNPROCESSABLE_ENTITY,
+  UNIT_UNKNOWN: HttpStatus.UNPROCESSABLE_ENTITY,
+  INGREDIENT_UNMATCHED: HttpStatus.UNPROCESSABLE_ENTITY,
+  EXPIRY_IN_PAST: HttpStatus.UNPROCESSABLE_ENTITY,
+  DUPLICATE_SUSPECTED: HttpStatus.CONFLICT,
+  INSUFFICIENT_STOCK: HttpStatus.CONFLICT,
+  COST_INCOMPLETE: HttpStatus.UNPROCESSABLE_ENTITY,
+  MIN_ORDER_NOT_MET: HttpStatus.UNPROCESSABLE_ENTITY,
+  MENU_DATE_EXISTS: HttpStatus.CONFLICT,
+  APPROVAL_REQUIRED: HttpStatus.FORBIDDEN,
+  APPROVAL_EXPIRED: HttpStatus.CONFLICT,
+  APPROVAL_HASH_MISMATCH: HttpStatus.CONFLICT,
+  FORBIDDEN_ROLE: HttpStatus.FORBIDDEN,
+  STATE_CONFLICT: HttpStatus.CONFLICT,
+  VERSION_CONFLICT: HttpStatus.PRECONDITION_FAILED,
+  IDEMPOTENCY_CONFLICT: HttpStatus.CONFLICT,
+  RATE_LIMITED: HttpStatus.TOO_MANY_REQUESTS,
+  NOT_FOUND: HttpStatus.NOT_FOUND,
+  UNAUTHORIZED: HttpStatus.UNAUTHORIZED,
+};
+
+export class DomainException extends HttpException {
+  constructor(
+    public readonly code: ErrorCode,
+    message: string,
+    public readonly details?: unknown,
+  ) {
+    super({ code, message, details: details ?? null }, ERROR_STATUS_MAP[code]);
+  }
+}
