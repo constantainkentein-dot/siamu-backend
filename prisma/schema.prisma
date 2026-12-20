@@ -133,19 +133,39 @@ enum StatusApproval {
 // ============================================================================
 
 model Pengguna {
-  id         String   @id @default(uuid()) @db.Uuid
-  nama       String   @db.VarChar(120)
-  peran      PeranPengguna
-  kontak     String?  @db.VarChar(120)
-  aktif      Boolean  @default(true)
-  dibuatPada DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+  id           String        @id @default(uuid()) @db.Uuid
+  nama         String        @db.VarChar(120)
+  email        String?       @unique @db.VarChar(180)
+  passwordHash String?       @map("password_hash") @db.VarChar(255)
+  peran        PeranPengguna
+  kontak       String?       @db.VarChar(120)
+  aktif        Boolean       @default(true)
+  dibuatPada   DateTime      @default(now()) @map("dibuat_pada") @db.Timestamptz
 
-  imporStok  ImporStok[]
-  approvals  Approval[]
-  agentRuns  AgentRun[]
-  pengaturan Pengaturan[]
+  imporStok     ImporStok[]
+  approvals     Approval[]
+  agentRuns     AgentRun[]
+  pengaturan    Pengaturan[]
+  refreshTokens RefreshToken[]
 
   @@map("pengguna")
+}
+
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  penggunaId   String    @map("pengguna_id") @db.Uuid
+  tokenHash    String    @unique @map("token_hash") @db.VarChar(128)
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz
+  replacedById String?   @map("replaced_by_id") @db.Uuid
+  userAgent    String?   @map("user_agent") @db.VarChar(255)
+  ipAddress    String?   @map("ip_address") @db.VarChar(64)
+  dibuatPada   DateTime  @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  pengguna Pengguna @relation(fields: [penggunaId], references: [id], onDelete: Cascade)
+
+  @@index([penggunaId])
+  @@map("refresh_token")
 }
 
 model Pengaturan {
