@@ -46,6 +46,8 @@ jobs:
     runs-on: [self-hosted, vostro]
     steps:
       - name: Deploy ke k3s
+        env:
+          KUBECONFIG: /home/gani/.kube/config
         run: |
           IMG="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::7}"
           kubectl -n kenstein set image deploy/siamu-api migrate=$IMG api=$IMG
