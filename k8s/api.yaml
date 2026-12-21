@@ -1,5 +1,5 @@
-# Ganti OWNER dengan username GitHub (huruf kecil) sebelum apply:
-#   sed -i 's/OWNER/username-kamu/g' k8s/api.yaml
+# Ganti constantainkentein-dot dengan username GitHub (huruf kecil) sebelum apply:
+#   sed -i 's/constantainkentein-dot/username-kamu/g' k8s/api.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,7 +25,7 @@ spec:
         - name: ghcr-pull # opsional: hanya dipakai kalau package GHCR private
       initContainers:
         - name: migrate
-          image: ghcr.io/OWNER/siamu-backend:latest
+          image: ghcr.io/constantainkentein-dot/siamu-backend:latest
           command: ["bunx", "--bun", "prisma", "migrate", "deploy", "--config", "prisma7.config.ts"]
           env:
             - name: POSTGRES_PASSWORD
@@ -44,7 +44,7 @@ spec:
               memory: 384Mi
       containers:
         - name: api
-          image: ghcr.io/OWNER/siamu-backend:latest
+          image: ghcr.io/constantainkentein-dot/siamu-backend:latest
           ports:
             - containerPort: 3000
           envFrom:
@@ -100,4 +100,3 @@ spec:
   ports:
     - port: 3000
       targetPort: 3000
-      nodePort: 30080 # Apache proxy ke 127.0.0.1:30080

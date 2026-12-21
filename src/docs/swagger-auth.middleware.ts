@@ -34,7 +34,53 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   return result;
 }
 
-function renderLoginHtml(errorMessage?: string): string {
+function getRequestPath(req: Request): string {
+  const raw = req.originalUrl || req.url || req.path || '/';
+  return raw.split('?')[0];
+}
+
+function getDocsBasePath(req: Request): string {
+  const forwardedPrefix = req.headers['x-forwarded-prefix'];
+  const prefix = Array.isArray(forwardedPrefix)
+    ? forwardedPrefix[0]
+    : forwardedPrefix;
+  const cleanPrefix = prefix ? prefix.replace(/\/+$/, '') : '';
+  return `${cleanPrefix}/docs`;
+}
+
+async function readFormCredentials(
+  req: Request,
+): Promise<{ user: string; pass: string }> {
+  if (
+    req.body &&
+    typeof req.body === 'object' &&
+    ('username' in req.body || 'password' in req.body)
+  ) {
+    const body = req.body as Record<string, unknown>;
+    return {
+      user: typeof body.username === 'string' ? body.username : '',
+      pass: typeof body.password === 'string' ? body.password : '',
+    };
+  }
+
+  if (req.readableEnded) {
+    return { user: '', pass: '' };
+  }
+
+  const raw = await new Promise<string>((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', () => resolve(''));
+  });
+  const params = new URLSearchParams(raw);
+  return {
+    user: params.get('username') ?? '',
+    pass: params.get('password') ?? '',
+  };
+}
+
+function renderLoginHtml(loginAction: string, errorMessage?: string): string {
   return `<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -54,7 +100,7 @@ function renderLoginHtml(errorMessage?: string): string {
   </style>
 </head>
 <body>
-  <form class="card" method="POST" action="/docs/login">
+  <form class="card" method="POST" action="${loginAction}">
     <h1>Siamu API Documentation</h1>
     <p>Masukkan username & password dokumentasi</p>
     ${errorMessage ? `<div class="err">${errorMessage}</div>` : ''}
@@ -75,57 +121,71 @@ export function swaggerAuthMiddleware(
 ) {
   const { user: expectedUser, pass: expectedPass } = getExpectedCredentials();
   const expectedToken = computeSessionToken(expectedUser, expectedPass);
+  const requestPath = getRequestPath(req);
+  const docsBasePath = getDocsBasePath(req);
+  const loginPath = `${docsBasePath}/login`;
+  const isLoginRoute =
+    requestPath === '/docs/login' ||
+    requestPath === loginPath ||
+    req.path === '/login';
 
   // Handle POST /docs/login form submission
-  if (req.method === 'POST' && req.path === '/docs/login') {
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8');
-      const params = new URLSearchParams(raw);
-      const user = params.get('username') ?? '';
-      const pass = params.get('password') ?? '';
+  if (req.method === 'POST' && isLoginRoute) {
+    void readFormCredentials(req).then(({ user, pass }) => {
       if (safeCompare(user, expectedUser) && safeCompare(pass, expectedPass)) {
         res.setHeader(
           'Set-Cookie',
           `${COOKIE_NAME}=${encodeURIComponent(expectedToken)}; Path=/; HttpOnly; SameSite=Lax`,
         );
-        res.redirect('/docs');
+        res.redirect(303, `${docsBasePath}/`);
         return;
       }
-      res.status(401).type('html').send(renderLoginHtml('Username atau password salah'));
+      res
+        .status(401)
+        .type('html')
+        .send(renderLoginHtml(loginPath, 'Username atau password salah'));
     });
     return;
   }
 
-  // Allow valid session cookie (doesn't pollute Authorization header!)
+  // Check session cookie or Basic Auth
   const cookies = parseCookies(req.headers.cookie);
   const sessionCookie = cookies[COOKIE_NAME];
-  if (sessionCookie && safeCompare(sessionCookie, expectedToken)) {
-    next();
-    return;
-  }
+  let authenticated = Boolean(
+    sessionCookie && safeCompare(sessionCookie, expectedToken),
+  );
 
-  // Also allow programmatic Basic Auth (e.g. curl / scripts)
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Basic ')) {
-    const decoded = Buffer.from(authHeader.slice(6).trim(), 'base64').toString(
-      'utf8',
-    );
-    const sep = decoded.indexOf(':');
-    if (sep !== -1) {
-      const u = decoded.slice(0, sep);
-      const p = decoded.slice(sep + 1);
-      if (safeCompare(u, expectedUser) && safeCompare(p, expectedPass)) {
-        next();
-        return;
+  if (!authenticated) {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Basic ')) {
+      const decoded = Buffer.from(authHeader.slice(6).trim(), 'base64').toString(
+        'utf8',
+      );
+      const sep = decoded.indexOf(':');
+      if (sep !== -1) {
+        const u = decoded.slice(0, sep);
+        const p = decoded.slice(sep + 1);
+        if (safeCompare(u, expectedUser) && safeCompare(p, expectedPass)) {
+          authenticated = true;
+        }
       }
     }
   }
 
+  if (authenticated) {
+    // If already logged in and visiting /docs/login, send user directly to Swagger UI
+    if (isLoginRoute) {
+      res.redirect(302, `${docsBasePath}/`);
+      return;
+    }
+    next();
+    return;
+  }
+
   // Show login page for browser navigation, 401 JSON for non-HTML
   if (req.accepts('html')) {
-    res.status(401).type('html').send(renderLoginHtml());
+    const statusCode = isLoginRoute ? 200 : 401;
+    res.status(statusCode).type('html').send(renderLoginHtml(loginPath));
     return;
   }
 
