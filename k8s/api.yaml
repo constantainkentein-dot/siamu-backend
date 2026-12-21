@@ -1,0 +1,103 @@
+# Ganti OWNER dengan username GitHub (huruf kecil) sebelum apply:
+#   sed -i 's/OWNER/username-kamu/g' k8s/api.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: siamu-api
+  namespace: kenstein
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # rolling update akan melewati quota 1 GB
+  selector:
+    matchLabels:
+      app: siamu-api
+  template:
+    metadata:
+      labels:
+        app: siamu-api
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      imagePullSecrets:
+        - name: ghcr-pull # opsional: hanya dipakai kalau package GHCR private
+      initContainers:
+        - name: migrate
+          image: ghcr.io/OWNER/siamu-backend:latest
+          command: ["bunx", "--bun", "prisma", "migrate", "deploy", "--config", "prisma7.config.ts"]
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: siamu-secrets
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: postgresql://siamu:$(POSTGRES_PASSWORD)@postgres:5432/siamu_db
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+      containers:
+        - name: api
+          image: ghcr.io/OWNER/siamu-backend:latest
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - secretRef:
+                name: siamu-secrets
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: siamu-secrets
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: postgresql://siamu:$(POSTGRES_PASSWORD)@postgres:5432/siamu_db
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "3000"
+            - name: JWT_ACCESS_EXPIRES_IN
+              value: 15m
+            - name: JWT_REFRESH_EXPIRES_DAYS
+              value: "7"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 600m
+              memory: 448Mi
+          startupProbe:
+            tcpSocket:
+              port: 3000
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            tcpSocket:
+              port: 3000
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 3000
+            periodSeconds: 20
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: siamu-api
+  namespace: kenstein
+spec:
+  type: NodePort
+  selector:
+    app: siamu-api
+  ports:
+    - port: 3000
+      targetPort: 3000
+      nodePort: 30080 # Apache proxy ke 127.0.0.1:30080

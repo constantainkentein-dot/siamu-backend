@@ -1,0 +1,57 @@
+name: build-image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=sha,format=short
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ---- Tahap CI/CD (nanti): aktifkan setelah self-hosted runner di Vostro siap ----
+  # deploy:
+  #   needs: build
+  #   runs-on: [self-hosted, vostro]
+  #   steps:
+  #     - run: |
+  #         kubectl -n kenstein set image deploy/siamu-api \
+  #           migrate=ghcr.io/${{ github.repository }}:sha-${GITHUB_SHA::7} \
+  #           api=ghcr.io/${{ github.repository }}:sha-${GITHUB_SHA::7}
+  #         kubectl -n kenstein rollout status deploy/siamu-api --timeout=180s
