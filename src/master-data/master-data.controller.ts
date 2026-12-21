@@ -9,10 +9,23 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { z } from 'zod';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { RequireIdempotency } from '../common/decorators/idempotent.decorator.js';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe.js';
+import {
+  ApiIdempotencyHeader,
+  ApiIfMatchHeader,
+  ApiZodBody,
+} from '../common/swagger/swagger.util.js';
 import { parseIfMatchVersion } from '../common/utils/if-match.util.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import {
@@ -29,11 +42,17 @@ import {
 } from './master-data.schemas.js';
 import { MasterDataService } from './master-data.service.js';
 
+@ApiTags('Master Data')
+@ApiBearerAuth('JWT-auth')
 @Controller()
 export class MasterDataController {
   constructor(private readonly masterDataService: MasterDataService) {}
 
   @Get('bahan')
+  @ApiOperation({ summary: 'Daftar master bahan beserta alias dan konversi satuan' })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 50 })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  @ApiResponse({ status: 200, description: 'Daftar bahan' })
   listBahan(@Query('limit') limit?: string, @Query('cursor') cursor?: string) {
     return this.masterDataService.listBahan(
       limit ? Math.min(Number(limit) || 50, 100) : 50,
@@ -44,6 +63,10 @@ export class MasterDataController {
   @Roles(PeranPengguna.pemilik)
   @RequireIdempotency()
   @Post('bahan')
+  @ApiOperation({ summary: 'Tambah master bahan baru (khusus pemilik)' })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(createBahanSchema)
+  @ApiResponse({ status: 201, description: 'Bahan berhasil dibuat' })
   createBahan(
     @Body(new ZodValidationPipe(createBahanSchema))
     dto: z.infer<typeof createBahanSchema>,
@@ -53,6 +76,11 @@ export class MasterDataController {
 
   @Roles(PeranPengguna.pemilik)
   @Patch('bahan/:id')
+  @ApiOperation({ summary: 'Ubah master bahan (khusus pemilik)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiIfMatchHeader()
+  @ApiZodBody(updateBahanSchema)
+  @ApiResponse({ status: 200, description: 'Bahan berhasil diperbarui' })
   updateBahan(
     @Param('id', ParseUUIDPipe) id: string,
     @Headers('if-match') ifMatch: string | undefined,
@@ -68,6 +96,10 @@ export class MasterDataController {
 
   @Roles(PeranPengguna.pemilik)
   @Post('bahan/:id/alias')
+  @ApiOperation({ summary: 'Tambah alias nama bahan untuk pencocokan impor CSV/nota' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiZodBody(addAliasSchema)
+  @ApiResponse({ status: 201, description: 'Alias bahan ditambahkan' })
   addBahanAlias(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(addAliasSchema))
@@ -78,6 +110,10 @@ export class MasterDataController {
 
   @Roles(PeranPengguna.pemilik)
   @Post('bahan/:id/konversi')
+  @ApiOperation({ summary: 'Tambah konversi satuan khusus bahan (mis. 1 ikat = 250 gram)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiZodBody(addKonversiSchema)
+  @ApiResponse({ status: 201, description: 'Konversi satuan ditambahkan' })
   addBahanKonversi(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(addKonversiSchema))
@@ -87,6 +123,10 @@ export class MasterDataController {
   }
 
   @Get('menu')
+  @ApiOperation({ summary: 'Daftar menu beserta item resepnya' })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 50 })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  @ApiResponse({ status: 200, description: 'Daftar menu' })
   listMenu(@Query('limit') limit?: string, @Query('cursor') cursor?: string) {
     return this.masterDataService.listMenu(
       limit ? Math.min(Number(limit) || 50, 100) : 50,
@@ -97,6 +137,10 @@ export class MasterDataController {
   @Roles(PeranPengguna.pemilik)
   @RequireIdempotency()
   @Post('menu')
+  @ApiOperation({ summary: 'Tambah menu baru (khusus pemilik)' })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(createMenuSchema)
+  @ApiResponse({ status: 201, description: 'Menu berhasil dibuat' })
   createMenu(
     @Body(new ZodValidationPipe(createMenuSchema))
     dto: z.infer<typeof createMenuSchema>,
@@ -106,6 +150,11 @@ export class MasterDataController {
 
   @Roles(PeranPengguna.pemilik)
   @Patch('menu/:id')
+  @ApiOperation({ summary: 'Ubah detail menu (khusus pemilik)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiIfMatchHeader()
+  @ApiZodBody(updateMenuSchema)
+  @ApiResponse({ status: 200, description: 'Menu berhasil diperbarui' })
   updateMenu(
     @Param('id', ParseUUIDPipe) id: string,
     @Headers('if-match') ifMatch: string | undefined,
@@ -121,6 +170,10 @@ export class MasterDataController {
 
   @Roles(PeranPengguna.pemilik)
   @Post('menu/:id/resep')
+  @ApiOperation({ summary: 'Simpan / ganti komposisi resep menu (khusus pemilik)' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID menu' })
+  @ApiZodBody(upsertResepSchema)
+  @ApiResponse({ status: 201, description: 'Resep berhasil disimpan' })
   postResep(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(upsertResepSchema))
@@ -131,6 +184,10 @@ export class MasterDataController {
 
   @Roles(PeranPengguna.pemilik)
   @Patch('menu/:id/resep')
+  @ApiOperation({ summary: 'Perbarui komposisi resep menu (khusus pemilik)' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID menu' })
+  @ApiZodBody(upsertResepSchema)
+  @ApiResponse({ status: 200, description: 'Resep berhasil diperbarui' })
   patchResep(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(upsertResepSchema))
@@ -140,6 +197,10 @@ export class MasterDataController {
   }
 
   @Get('supplier')
+  @ApiOperation({ summary: 'Daftar supplier dan katalog harga bahan' })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 50 })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  @ApiResponse({ status: 200, description: 'Daftar supplier' })
   listSupplier(
     @Query('limit') limit?: string,
     @Query('cursor') cursor?: string,
@@ -153,6 +214,10 @@ export class MasterDataController {
   @Roles(PeranPengguna.pemilik)
   @RequireIdempotency()
   @Post('supplier')
+  @ApiOperation({ summary: 'Tambah supplier baru (khusus pemilik)' })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(createSupplierSchema)
+  @ApiResponse({ status: 201, description: 'Supplier berhasil dibuat' })
   createSupplier(
     @Body(new ZodValidationPipe(createSupplierSchema))
     dto: z.infer<typeof createSupplierSchema>,
@@ -162,6 +227,11 @@ export class MasterDataController {
 
   @Roles(PeranPengguna.pemilik)
   @Patch('supplier/:id')
+  @ApiOperation({ summary: 'Ubah data supplier (khusus pemilik)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiIfMatchHeader()
+  @ApiZodBody(updateSupplierSchema)
+  @ApiResponse({ status: 200, description: 'Supplier berhasil diperbarui' })
   updateSupplier(
     @Param('id', ParseUUIDPipe) id: string,
     @Headers('if-match') ifMatch: string | undefined,
@@ -177,6 +247,10 @@ export class MasterDataController {
 
   @Roles(PeranPengguna.pemilik)
   @Post('supplier/:id/harga')
+  @ApiOperation({ summary: 'Catat/perbarui harga bahan pada supplier (khusus pemilik)' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID supplier' })
+  @ApiZodBody(addHargaSupplierSchema)
+  @ApiResponse({ status: 201, description: 'Harga supplier berhasil ditambahkan' })
   addHargaSupplier(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(addHargaSupplierSchema))

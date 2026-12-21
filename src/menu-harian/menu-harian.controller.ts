@@ -7,12 +7,25 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/types/auth.types.js';
 import { RequireIdempotency } from '../common/decorators/idempotent.decorator.js';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe.js';
+import {
+  ApiAgentRunHeader,
+  ApiIdempotencyHeader,
+  ApiIfMatchHeader,
+  ApiZodBody,
+} from '../common/swagger/swagger.util.js';
 import { parseIfMatchVersion } from '../common/utils/if-match.util.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import {
@@ -23,11 +36,16 @@ import {
   saranMenuSchema,
 } from './menu-harian.service.js';
 
+@ApiTags('Menu Harian')
+@ApiBearerAuth('JWT-auth')
 @Controller('menu-harian')
 export class MenuHarianController {
   constructor(private readonly menuHarianService: MenuHarianService) {}
 
   @Post('saran')
+  @ApiOperation({ summary: 'Hitung saran menu harian berbasis FEFO, margin, dan cakupan bahan' })
+  @ApiZodBody(saranMenuSchema)
+  @ApiResponse({ status: 201, description: 'Daftar kandidat menu harian dan estimasi nilai terselamatkan' })
   saran(
     @Body(new ZodValidationPipe(saranMenuSchema))
     dto: z.infer<typeof saranMenuSchema>,
@@ -38,6 +56,10 @@ export class MenuHarianController {
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
   @RequireIdempotency()
   @Post()
+  @ApiOperation({ summary: 'Simpan draf rencana menu harian' })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(createMenuHarianSchema)
+  @ApiResponse({ status: 201, description: 'Draf menu harian berhasil dibuat' })
   create(
     @Body(new ZodValidationPipe(createMenuHarianSchema))
     dto: z.infer<typeof createMenuHarianSchema>,
@@ -47,6 +69,11 @@ export class MenuHarianController {
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
   @Patch(':id/item')
+  @ApiOperation({ summary: 'Ubah daftar menu/porsi pada draf menu harian' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID menu harian' })
+  @ApiIfMatchHeader()
+  @ApiZodBody(patchMenuHarianItemSchema)
+  @ApiResponse({ status: 200, description: 'Item menu harian diperbarui' })
   updateItems(
     @Param('id', ParseUUIDPipe) id: string,
     @Headers('if-match') ifMatch: string | undefined,
@@ -63,6 +90,12 @@ export class MenuHarianController {
   @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
   @RequireIdempotency()
   @Post(':id/realisasi')
+  @ApiOperation({ summary: 'Catat realisasi penjualan harian dan kurangi stok sesuai FEFO' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID menu harian' })
+  @ApiIdempotencyHeader()
+  @ApiAgentRunHeader()
+  @ApiZodBody(realisasiMenuHarianSchema)
+  @ApiResponse({ status: 201, description: 'Stok berhasil dikurangi secara FEFO' })
   realisasi(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(realisasiMenuHarianSchema))

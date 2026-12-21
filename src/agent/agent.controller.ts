@@ -1,4 +1,200 @@
-import { Controller } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
+import { z } from 'zod';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import type { AuthenticatedUser } from '../auth/types/auth.types.js';
+import { RequireIdempotency } from '../common/decorators/idempotent.decorator.js';
+import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe.js';
+import {
+  ApiIdempotencyHeader,
+  ApiZodBody,
+} from '../common/swagger/swagger.util.js';
+import { PeranPengguna } from '../generated/prisma/enums.js';
+import {
+  AgentService,
+  extractNotaSchema,
+  startAgentRunSchema,
+} from './agent.service.js';
 
+@ApiTags('Agent AI (Mastra)')
+@ApiBearerAuth('JWT-auth')
 @Controller('agent')
-export class AgentController {}
+export class AgentController {
+  constructor(private readonly agentService: AgentService) {}
+
+  @Roles(PeranPengguna.pemilik)
+  @RequireIdempotency()
+  @Post('run')
+  @ApiOperation({
+    summary: 'Jalankan Agen Perencana Menu & Stok (Mastra Workflow + Tool Calling)',
+    description:
+      'Menjalankan siklus agen (baca stok FEFO -> baca resep -> hitung HPP/margin -> cek kelayakan -> simpan draf menu -> hitung restock & draf PO -> buat draf teks menu -> ajukan aksi R2 ke Approval Center).',
+  })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(startAgentRunSchema, {
+    examples: {
+      llmMode: {
+        summary: 'Mode LLM (Mastra Agent + Gemini)',
+        value: {
+          tanggal: '2026-12-22',
+          tujuan: 'Susun menu besok dengan memprioritaskan bahan hampir kedaluwarsa',
+          targetPorsi: 20,
+          catatan: 'Tanpa seafood',
+          mode: 'llm',
+          modeDemo: true,
+          fallbackOnLlmError: true,
+          async: false,
+        },
+      },
+      ruleMode: {
+        summary: 'Mode Aturan Deterministik (Tanpa LLM)',
+        value: {
+          tanggal: '2026-12-22',
+          tujuan: 'Susun menu besok',
+          targetPorsi: 20,
+          mode: 'aturan',
+          modeDemo: true,
+          async: false,
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Hasil run agen beserta ringkasan, ID draf/approval, dan jejak toolCalls',
+    schema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', format: 'uuid' },
+        status: {
+          type: 'string',
+          enum: [
+            'berjalan',
+            'menunggu_approval',
+            'selesai',
+            'gagal',
+            'dibatasi',
+            'dibatalkan',
+          ],
+        },
+        usedFallback: { type: 'boolean' },
+        ringkasan: { type: 'string' },
+        menuHarianIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
+        pesananIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
+        hargaRequestIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
+        kontenIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
+        approvalIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
+        toolCallsCount: { type: 'number' },
+        rateLimitWaitCount: { type: 'number' },
+        totalRateLimitWaitMs: { type: 'number' },
+        numberValidationPassed: { type: 'boolean' },
+        errorMessage: { type: 'string', nullable: true },
+        toolCalls: { type: 'array', items: { type: 'object' } },
+      },
+    },
+  })
+  startRun(
+    @Body(new ZodValidationPipe(startAgentRunSchema))
+    dto: z.infer<typeof startAgentRunSchema>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.agentService.startRun(dto, user);
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @Get('run')
+  @ApiOperation({ summary: 'Daftar riwayat eksekusi agen (khusus pemilik)' })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 30 })
+  @ApiResponse({ status: 200, description: 'Daftar agentRun terbaru beserta jumlah toolCalls' })
+  listRuns(@Query('limit') limit?: string) {
+    return this.agentService.listRuns(
+      limit ? Math.min(Number(limit) || 30, 100) : 30,
+    );
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @Get('run/:id')
+  @ApiOperation({ summary: 'Detail agentRun beserta seluruh log toolCalls' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID agent run' })
+  @ApiResponse({ status: 200, description: 'Detail run agen dan jejak langkah tool' })
+  @ApiResponse({ status: 404, description: 'Agent run tidak ditemukan' })
+  getRun(@Param('id', ParseUUIDPipe) id: string) {
+    return this.agentService.getRun(id);
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @RequireIdempotency()
+  @Post('run/:id/batal')
+  @ApiOperation({ summary: 'Batalkan run agen yang sedang berjalan' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID agent run' })
+  @ApiIdempotencyHeader()
+  @ApiResponse({ status: 201, description: 'Run agen dibatalkan' })
+  cancelRun(@Param('id', ParseUUIDPipe) id: string) {
+    return this.agentService.cancelRun(id);
+  }
+
+  @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
+  @RequireIdempotency()
+  @Post('nota/ekstrak')
+  @ApiOperation({
+    summary: 'Ekstrak teks OCR/nota belanja menjadi draf impor stok (tahan prompt injection)',
+  })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(extractNotaSchema, {
+    examples: {
+      notaContoh: {
+        summary: 'Contoh teks nota belanja',
+        value: {
+          rawText: 'Ayam Fillet 3 kg 114000\nCabai Rawit 0.5 kg 30000',
+          nomorNota: 'NOTA-001',
+          tglNota: '2026-12-21',
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Hasil ekstraksi disimpan sebagai draf menunggu_konfirmasi',
+  })
+  extractNota(
+    @Body(new ZodValidationPipe(extractNotaSchema))
+    dto: z.infer<typeof extractNotaSchema>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.agentService.extractNota(dto, user);
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @RequireIdempotency()
+  @Post('approval/:id/eksekusi')
+  @ApiOperation({
+    summary: 'Eksekutor tunggal aksi R2 setelah approval berstatus disetujui (khusus pemilik)',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID approval yang sudah disetujui' })
+  @ApiIdempotencyHeader()
+  @ApiResponse({ status: 201, description: 'Aksi R2 berhasil dieksekusi' })
+  @ApiResponse({ status: 403, description: 'Approval belum disetujui Pemilik' })
+  @ApiResponse({ status: 409, description: 'Approval kedaluwarsa, sudah dipakai, atau payload berubah' })
+  executeApproval(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.agentService.executeApprovedAction(id, user);
+  }
+}

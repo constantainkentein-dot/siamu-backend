@@ -154,7 +154,6 @@ export class AuthService {
     }
 
     if (existing.revokedAt !== null) {
-      // Reuse detection: revoke all active sessions for this user
       await this.prisma.refreshToken.updateMany({
         where: { penggunaId: existing.penggunaId, revokedAt: null },
         data: { revokedAt: new Date() },
