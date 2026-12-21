@@ -4,8 +4,10 @@ import { AgentModule } from './agent/agent.module.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { ApprovalModule } from './approval/approval.module.js';
+import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { IdempotencyInterceptor } from './common/interceptors/idempotency.interceptor.js';
+import { DashboardModule } from './dashboard/dashboard.module.js';
 import { HargaModule } from './harga/harga.module.js';
 import { HppModule } from './hpp/hpp.module.js';
 import { KontenModule } from './konten/konten.module.js';
@@ -21,8 +23,10 @@ import { StokModule } from './stok/stok.module.js';
   imports: [
     PrismaModule,
     PengaturanModule,
+    AuditModule,
     AuthModule,
     ApprovalModule,
+    DashboardModule,
     MasterDataModule,
     StokModule,
     HppModule,

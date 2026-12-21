@@ -120,7 +120,15 @@ export class PolicyEngineService {
 
     if (meta.risk === 'R2') {
       const payloadHash = hashCanonical({ toolName, input: sanitizedInput });
-      if (runtime.rejectedPayloadHashes.has(payloadHash)) {
+      const persistedRejected =
+        runtime.rejectedPayloadHashes.has(payloadHash) ||
+        Boolean(
+          await this.prisma.rejectedPayload?.findUnique({
+            where: { payloadHash },
+            select: { id: true },
+          }),
+        );
+      if (persistedRejected) {
         const output = {
           error: 'DUPLICATE_REJECTED_APPROVAL',
           message:

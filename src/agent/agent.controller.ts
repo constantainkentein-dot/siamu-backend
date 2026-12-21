@@ -6,9 +6,14 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
   ApiOperation,
   ApiParam,
   ApiQuery,
@@ -178,6 +183,53 @@ export class AgentController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.agentService.extractNota(dto, user);
+  }
+
+  @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
+  @RequireIdempotency()
+  @Post('nota/upload')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  @ApiOperation({
+    summary: 'Unggah foto nota (JPG/PNG/WebP max 10 MB) untuk ekstraksi vision menjadi draf impor stok',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: { type: 'string', format: 'binary' },
+        nomorNota: { type: 'string', example: 'NOTA-002' },
+        tglNota: { type: 'string', example: '2026-12-21' },
+        supplierId: { type: 'string', format: 'uuid' },
+        rawText: { type: 'string', description: 'Opsional fallback teks jika tanpa API key vision' },
+      },
+    },
+  })
+  @ApiIdempotencyHeader()
+  @ApiResponse({
+    status: 201,
+    description: 'Foto nota diekstrak dan disimpan sebagai draf impor_stok menunggu_konfirmasi',
+  })
+  uploadNota(
+    @UploadedFile()
+    file:
+      | { buffer: Buffer; mimetype: string; originalname: string; size: number }
+      | undefined,
+    @Body()
+    body: {
+      nomorNota?: string;
+      tglNota?: string;
+      supplierId?: string;
+      rawText?: string;
+    },
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.agentService.extractNotaFromImage(file, body ?? {}, user);
   }
 
   @Roles(PeranPengguna.pemilik)

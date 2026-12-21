@@ -138,11 +138,33 @@ enum StatusBatchStok {
 }
 
 // ============================================================================
-// 1. Pengguna & Pengaturan
+// 1. Tenant (Warung), Pengguna & Pengaturan
 // ============================================================================
+
+model Warung {
+  id         String   @id @default(uuid()) @db.Uuid
+  nama       String   @db.VarChar(150)
+  alamat     String?
+  kontak     String?  @db.VarChar(120)
+  aktif      Boolean  @default(true)
+  dibuatPada DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  pengguna   Pengguna[]
+  bahan      Bahan[]
+  suppliers  Supplier[]
+  menus      Menu[]
+  menuHarian MenuHarian[]
+  pesanan    Pesanan[]
+  approvals  Approval[]
+  agentRuns  AgentRun[]
+  auditLogs  AuditLog[]
+
+  @@map("warung")
+}
 
 model Pengguna {
   id           String        @id @default(uuid()) @db.Uuid
+  warungId     String?       @map("warung_id") @db.Uuid
   nama         String        @db.VarChar(120)
   email        String?       @unique @db.VarChar(180)
   passwordHash String?       @map("password_hash") @db.VarChar(255)
@@ -152,12 +174,14 @@ model Pengguna {
   version       Int            @default(1)
   dibuatPada    DateTime       @default(now()) @map("dibuat_pada") @db.Timestamptz
 
+  warung        Warung?        @relation(fields: [warungId], references: [id], onDelete: SetNull)
   imporStok     ImporStok[]
   approvals     Approval[]
   agentRuns     AgentRun[]
   pengaturan    Pengaturan[]
   refreshTokens RefreshToken[]
 
+  @@index([warungId])
   @@map("pengguna")
 }
 
@@ -195,6 +219,7 @@ model Pengaturan {
 
 model Bahan {
   id                     String      @id @default(uuid()) @db.Uuid
+  warungId               String?     @map("warung_id") @db.Uuid
   nama                   String      @db.VarChar(150)
   kategori               String?     @db.VarChar(80)
   satuanDasar            SatuanDasar @map("satuan_dasar")
@@ -203,6 +228,7 @@ model Bahan {
   aktif                  Boolean     @default(true)
   version                Int         @default(1)
 
+  warung         Warung?          @relation(fields: [warungId], references: [id], onDelete: SetNull)
   aliases        BahanAlias[]
   konversi       KonversiSatuan[]
   batches        BatchStok[]
@@ -211,6 +237,7 @@ model Bahan {
   usulanRestocks UsulanRestock[]
   pesananItems   PesananItem[]
 
+  @@index([warungId])
   @@map("bahan")
 }
 
@@ -262,6 +289,7 @@ model ImporStok {
 
 model Supplier {
   id           String  @id @default(uuid()) @db.Uuid
+  warungId     String? @map("warung_id") @db.Uuid
   nama         String  @db.VarChar(150)
   kontakWa     String? @map("kontak_wa") @db.VarChar(60)
   leadTimeHari Int     @default(0) @map("lead_time_hari")
@@ -270,11 +298,13 @@ model Supplier {
   aktif        Boolean @default(true)
   version      Int     @default(1)
 
+  warung             Warung?             @relation(fields: [warungId], references: [id], onDelete: SetNull)
   batches            BatchStok[]
   hargaSuppliers     HargaSupplier[]
   usulanRestockOpsis UsulanRestockOpsi[]
   pesanans           Pesanan[]
 
+  @@index([warungId])
   @@map("supplier")
 }
 
@@ -330,6 +360,7 @@ model MutasiStok {
 
 model Menu {
   id               String  @id @default(uuid()) @db.Uuid
+  warungId         String? @map("warung_id") @db.Uuid
   nama             String  @db.VarChar(150)
   kategori         String? @db.VarChar(80)
   jumlahPorsiResep Int     @default(1) @map("jumlah_porsi_resep")
@@ -338,11 +369,13 @@ model Menu {
   aktif            Boolean @default(true)
   version          Int     @default(1)
 
+  warung               Warung?               @relation(fields: [warungId], references: [id], onDelete: SetNull)
   resepItems           ResepItem[]
   snapshotHpps         SnapshotHpp[]
   menuHarianItems      MenuHarianItem[]
   permintaanUbahHargas PermintaanUbahHarga[]
 
+  @@index([warungId])
   @@map("menu")
 }
 
@@ -382,18 +415,21 @@ model SnapshotHpp {
 
 model MenuHarian {
   id                        String           @id @default(uuid()) @db.Uuid
+  warungId                  String?          @map("warung_id") @db.Uuid
   tanggal                   DateTime         @db.Date
   status                    StatusMenuHarian @default(draft)
   alasanStrategi            String?          @map("alasan_strategi")
   estimasiLimbahDihindariRp Decimal          @default(0) @map("estimasi_limbah_dihindari_rp") @db.Decimal(14, 2)
   version                   Int              @default(1)
 
+  warung         Warung?          @relation(fields: [warungId], references: [id], onDelete: SetNull)
   items          MenuHarianItem[]
   usulanRestocks UsulanRestock[]
   kontenMenus    KontenMenu[]
   mutasiStok     MutasiStok[]
 
   @@index([tanggal])
+  @@index([warungId])
   @@map("menu_harian")
 }
 
@@ -469,6 +505,7 @@ model UsulanRestockOpsi {
 
 model Pesanan {
   id              String        @id @default(uuid()) @db.Uuid
+  warungId        String?       @map("warung_id") @db.Uuid
   supplierId      String        @map("supplier_id") @db.Uuid
   usulanRestockId String?       @map("usulan_restock_id") @db.Uuid
   status          StatusPesanan @default(draft)
@@ -479,10 +516,12 @@ model Pesanan {
   version         Int           @default(1)
   dibuatPada      DateTime      @default(now()) @map("dibuat_pada") @db.Timestamptz
 
+  warung   Warung?       @relation(fields: [warungId], references: [id], onDelete: SetNull)
   supplier Supplier      @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   items    PesananItem[]
 
   @@index([supplierId, status])
+  @@index([warungId])
   @@map("pesanan")
 }
 
@@ -543,6 +582,7 @@ model KontenMenu {
 
 model Approval {
   id              String         @id @default(uuid()) @db.Uuid
+  warungId        String?        @map("warung_id") @db.Uuid
   jenis           JenisApproval
   targetTipe      String         @map("target_tipe") @db.VarChar(60)
   targetId        String         @map("target_id") @db.Uuid
@@ -557,10 +597,12 @@ model Approval {
   version         Int            @default(1)
   catatan         String?
 
+  warung  Warung?   @relation(fields: [warungId], references: [id], onDelete: SetNull)
   pemutus Pengguna? @relation(fields: [diputuskanOleh], references: [id], onDelete: Restrict)
 
   @@index([targetTipe, targetId])
   @@index([status])
+  @@index([warungId])
   @@map("approval")
 }
 
@@ -570,16 +612,19 @@ model Approval {
 
 model AgentRun {
   id         String    @id @default(uuid()) @db.Uuid
+  warungId   String?   @map("warung_id") @db.Uuid
   penggunaId String    @map("pengguna_id") @db.Uuid
   pemicu     String    @db.VarChar(120)
   mulai      DateTime  @default(now()) @db.Timestamptz
   selesai    DateTime? @db.Timestamptz
   status     String    @db.VarChar(40)
 
+  warung    Warung?       @relation(fields: [warungId], references: [id], onDelete: SetNull)
   pengguna  Pengguna      @relation(fields: [penggunaId], references: [id], onDelete: Restrict)
   toolCalls ToolCallLog[]
 
   @@index([penggunaId])
+  @@index([warungId])
   @@map("agent_run")
 }
 
@@ -629,4 +674,40 @@ model Outbox {
 
   @@index([status, nextTryAt])
   @@map("outbox")
+}
+
+// ============================================================================
+// 8. Modul Audit Log Berantai Hash (Append-only) & Rejected Payload (FR-APR-09)
+// ============================================================================
+
+model AuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  seq            Int      @unique @default(autoincrement())
+  warungId       String?  @map("warung_id") @db.Uuid
+  actorType      String   @map("actor_type") @db.VarChar(20)
+  actorId        String?  @map("actor_id") @db.Uuid
+  runId          String?  @map("run_id") @db.Uuid
+  aksi           String   @db.VarChar(100)
+  entitas        String   @db.VarChar(60)
+  entitasId      String?  @map("entitas_id") @db.Uuid
+  detail         Json
+  hashSebelumnya String   @map("hash_sebelumnya") @db.VarChar(64)
+  hash           String   @unique @db.VarChar(64)
+  dibuatPada     DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  warung Warung? @relation(fields: [warungId], references: [id], onDelete: SetNull)
+
+  @@index([warungId, seq])
+  @@index([entitas, entitasId])
+  @@map("audit_log")
+}
+
+model RejectedPayload {
+  id          String   @id @default(uuid()) @db.Uuid
+  payloadHash String   @unique @map("payload_hash") @db.VarChar(128)
+  approvalId  String?  @map("approval_id") @db.Uuid
+  alasan      String?
+  dibuatPada  DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  @@map("rejected_payload")
 }

@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { z } from 'zod';
+import { AuditService } from '../audit/audit.service.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import { hashCanonical } from '../common/utils/math.util.js';
 import {
@@ -29,6 +30,7 @@ export class ApprovalService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly pengaturan: PengaturanService,
+    @Optional() private readonly auditService?: AuditService,
   ) {}
 
   list(status?: StatusApproval) {
@@ -160,6 +162,42 @@ export class ApprovalService {
         approval.targetId,
         dto.putusan,
       );
+
+      if (dto.putusan === 'tolak') {
+        await tx.rejectedPayload.upsert({
+          where: { payloadHash: approval.payloadHash },
+          create: {
+            payloadHash: approval.payloadHash,
+            approvalId: approval.id,
+            alasan: dto.catatan ?? null,
+          },
+          update: {
+            approvalId: approval.id,
+            alasan: dto.catatan ?? null,
+          },
+        });
+      }
+
+      if (this.auditService) {
+        await this.auditService.append(
+          {
+            warungId: approval.warungId,
+            actorType: 'user',
+            actorId: actor.id,
+            aksi: 'approval.diputuskan',
+            entitas: 'approval',
+            entitasId: approval.id,
+            detail: {
+              putusan: dto.putusan,
+              jenis: approval.jenis,
+              targetTipe: approval.targetTipe,
+              targetId: approval.targetId,
+              catatan: dto.catatan ?? null,
+            },
+          },
+          tx,
+        );
+      }
 
       if (dto.putusan === 'setujui') {
         await tx.outbox.create({
