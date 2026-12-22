@@ -66,6 +66,8 @@ spec:
               value: 15m
             - name: JWT_REFRESH_EXPIRES_DAYS
               value: "7"
+            - name: GEMINI_MODEL
+              value: gemini-3.5-flash
           resources:
             requests:
               cpu: 100m
