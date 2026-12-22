@@ -1,6 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
-import { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { DecideApprovalDto } from './approval.schemas.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import { hashCanonical } from '../common/utils/math.util.js';
 import {
@@ -14,11 +14,6 @@ import {
 } from '../generated/prisma/client.js';
 import { PengaturanService } from '../pengaturan/pengaturan.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-
-export const decideApprovalSchema = z.object({
-  putusan: z.enum(['setujui', 'tolak', 'revisi']),
-  catatan: z.string().trim().max(500).optional(),
-});
 
 export type ApprovalTargetTipe =
   | 'pesanan'
@@ -108,7 +103,7 @@ export class ApprovalService {
 
   async decide(
     id: string,
-    dto: z.infer<typeof decideApprovalSchema>,
+    dto: DecideApprovalDto,
     actor: { id: string; role: PeranPengguna },
   ) {
     if (actor.role !== PeranPengguna.pemilik) {

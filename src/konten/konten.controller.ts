@@ -6,7 +6,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { z } from 'zod';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { RequireIdempotency } from '../common/decorators/idempotent.decorator.js';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe.js';
@@ -15,7 +14,11 @@ import {
   ApiZodBody,
 } from '../common/swagger/swagger.util.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
-import { createKontenMenuSchema, KontenService } from './konten.service.js';
+import {
+  type CreateKontenMenuDto,
+  createKontenMenuSchema,
+} from './konten.schemas.js';
+import { KontenService } from './konten.service.js';
 
 @ApiTags('Konten Menu')
 @ApiBearerAuth('JWT-auth')
@@ -34,7 +37,7 @@ export class KontenController {
   @ApiResponse({ status: 201, description: 'Draf teks menu berhasil disimpan' })
   create(
     @Body(new ZodValidationPipe(createKontenMenuSchema))
-    dto: z.infer<typeof createKontenMenuSchema>,
+    dto: CreateKontenMenuDto,
   ) {
     return this.kontenService.create(dto);
   }

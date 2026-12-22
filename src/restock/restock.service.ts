@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { z } from 'zod';
 import { DomainException } from '../common/exceptions/domain.exception.js';
+import { HitungRestockDto } from './restock.schemas.js';
 import {
   addDays,
   diffDays,
@@ -12,11 +12,6 @@ import { roundHalfUp, roundHalfUpDecimals } from '../common/utils/math.util.js';
 import { StatusBatchStok } from '../generated/prisma/enums.js';
 import { PengaturanService } from '../pengaturan/pengaturan.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-
-export const hitungRestockSchema = z.object({
-  menuHarianId: z.string().uuid(),
-  tglDibutuhkan: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-});
 
 export interface SupplierLineQuote {
   usulanId: string;
@@ -62,7 +57,7 @@ export class RestockService {
     private readonly pengaturan: PengaturanService,
   ) {}
 
-  async hitung(dto: z.infer<typeof hitungRestockSchema>) {
+  async hitung(dto: HitungRestockDto) {
     const mh = await this.prisma.menuHarian.findUnique({
       where: { id: dto.menuHarianId },
       include: {

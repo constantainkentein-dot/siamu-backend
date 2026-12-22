@@ -14,7 +14,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { z } from 'zod';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/types/auth.types.js';
@@ -29,12 +28,16 @@ import {
 import { parseIfMatchVersion } from '../common/utils/if-match.util.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import {
+  type CreateMenuHarianDto,
   createMenuHarianSchema,
-  MenuHarianService,
+  type PatchMenuHarianItemDto,
   patchMenuHarianItemSchema,
+  type RealisasiMenuHarianDto,
   realisasiMenuHarianSchema,
+  type SaranMenuDto,
   saranMenuSchema,
-} from './menu-harian.service.js';
+} from './menu-harian.schemas.js';
+import { MenuHarianService } from './menu-harian.service.js';
 
 @ApiTags('Menu Harian')
 @ApiBearerAuth('JWT-auth')
@@ -48,7 +51,7 @@ export class MenuHarianController {
   @ApiResponse({ status: 201, description: 'Daftar kandidat menu harian dan estimasi nilai terselamatkan' })
   saran(
     @Body(new ZodValidationPipe(saranMenuSchema))
-    dto: z.infer<typeof saranMenuSchema>,
+    dto: SaranMenuDto,
   ) {
     return this.menuHarianService.suggestMenu(dto);
   }
@@ -62,7 +65,7 @@ export class MenuHarianController {
   @ApiResponse({ status: 201, description: 'Draf menu harian berhasil dibuat' })
   create(
     @Body(new ZodValidationPipe(createMenuHarianSchema))
-    dto: z.infer<typeof createMenuHarianSchema>,
+    dto: CreateMenuHarianDto,
   ) {
     return this.menuHarianService.createMenuHarian(dto);
   }
@@ -78,7 +81,7 @@ export class MenuHarianController {
     @Param('id', ParseUUIDPipe) id: string,
     @Headers('if-match') ifMatch: string | undefined,
     @Body(new ZodValidationPipe(patchMenuHarianItemSchema))
-    dto: z.infer<typeof patchMenuHarianItemSchema>,
+    dto: PatchMenuHarianItemDto,
   ) {
     return this.menuHarianService.updateItems(
       id,
@@ -99,7 +102,7 @@ export class MenuHarianController {
   realisasi(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(realisasiMenuHarianSchema))
-    dto: z.infer<typeof realisasiMenuHarianSchema>,
+    dto: RealisasiMenuHarianDto,
     @CurrentUser() user: AuthenticatedUser,
     @Headers('x-agent-run-id') runId?: string,
   ) {

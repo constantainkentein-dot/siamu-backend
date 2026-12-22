@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { z } from 'zod';
 import { DomainException } from '../common/exceptions/domain.exception.js';
+import {
+  CreateMenuHarianDto,
+  PatchMenuHarianItemDto,
+  RealisasiMenuHarianDto,
+  SaranMenuDto,
+} from './menu-harian.schemas.js';
 import {
   addDays,
   formatDateOnly,
@@ -20,48 +25,6 @@ import {
 import { PengaturanService } from '../pengaturan/pengaturan.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StokService } from '../stok/stok.service.js';
-
-export const saranMenuSchema = z.object({
-  tanggal: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  jumlahItem: z.number().int().positive().max(20).optional(),
-  ambangHari: z.number().int().min(0).max(30).optional(),
-});
-
-export const createMenuHarianSchema = z.object({
-  tanggal: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  alasanStrategi: z.string().trim().optional(),
-  items: z
-    .array(
-      z.object({
-        menuId: z.string().uuid(),
-        targetPorsi: z.number().int().positive(),
-      }),
-    )
-    .optional(),
-});
-
-export const patchMenuHarianItemSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        menuId: z.string().uuid(),
-        targetPorsi: z.number().int().positive(),
-      }),
-    )
-    .min(1),
-});
-
-export const realisasiMenuHarianSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        menuId: z.string().uuid(),
-        porsiTerjual: z.number().int().positive(),
-      }),
-    )
-    .min(1),
-  allowPartial: z.boolean().optional(),
-});
 
 interface SimBatch {
   id: string;
@@ -91,7 +54,7 @@ export class MenuHarianService {
     private readonly stokService: StokService,
   ) {}
 
-  async suggestMenu(dto: z.infer<typeof saranMenuSchema>) {
+  async suggestMenu(dto: SaranMenuDto) {
     const tanggalStr = dto.tanggal ?? getJakartaDateString();
     const serviceDate = parseDateOnly(tanggalStr);
 
@@ -323,7 +286,7 @@ export class MenuHarianService {
     };
   }
 
-  async createMenuHarian(dto: z.infer<typeof createMenuHarianSchema>) {
+  async createMenuHarian(dto: CreateMenuHarianDto) {
     const tanggalStr = dto.tanggal ?? getJakartaDateString();
     const tanggalDate = parseDateOnly(tanggalStr);
 
@@ -388,7 +351,7 @@ export class MenuHarianService {
 
   async updateItems(
     id: string,
-    dto: z.infer<typeof patchMenuHarianItemSchema>,
+    dto: PatchMenuHarianItemDto,
     expectedVersion: number,
   ) {
     const mh = await this.prisma.menuHarian.findUnique({ where: { id } });
@@ -429,7 +392,7 @@ export class MenuHarianService {
 
   async realisasi(
     id: string,
-    dto: z.infer<typeof realisasiMenuHarianSchema>,
+    dto: RealisasiMenuHarianDto,
     actor: { id: string; role: string; runId?: string },
   ) {
     const mh = await this.prisma.menuHarian.findUnique({

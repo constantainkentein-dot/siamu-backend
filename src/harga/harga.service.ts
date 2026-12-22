@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { z } from 'zod';
 import { ApprovalService } from '../approval/approval.service.js';
+import { CreatePermintaanUbahHargaDto } from './harga.schemas.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import { roundHalfUpDecimals } from '../common/utils/math.util.js';
 import {
@@ -12,13 +12,6 @@ import { HppService } from '../hpp/hpp.service.js';
 import { PengaturanService } from '../pengaturan/pengaturan.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-export const createPermintaanUbahHargaSchema = z.object({
-  menuId: z.string().uuid(),
-  hargaBaru: z.number().positive(),
-  alasan: z.string().trim().min(1).max(500).optional(),
-  overrideBatas: z.boolean().optional(),
-});
-
 @Injectable()
 export class HargaService {
   constructor(
@@ -29,7 +22,7 @@ export class HargaService {
   ) {}
 
   async createRequest(
-    dto: z.infer<typeof createPermintaanUbahHargaSchema>,
+    dto: CreatePermintaanUbahHargaDto,
     actorRole: PeranPengguna,
   ) {
     const menu = await this.prisma.menu.findUnique({

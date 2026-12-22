@@ -14,7 +14,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { z } from 'zod';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/types/auth.types.js';
@@ -28,12 +27,16 @@ import {
 import { parseIfMatchVersion } from '../common/utils/if-match.util.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import {
+  type AjukanPesananApprovalDto,
   ajukanPesananApprovalSchema,
+  type CreatePesananDraftDto,
   createPesananDraftSchema,
+  type EditPesananDto,
   editPesananSchema,
+  type PenerimaanPesananDto,
   penerimaanPesananSchema,
-  PesananService,
-} from './pesanan.service.js';
+} from './pesanan.schemas.js';
+import { PesananService } from './pesanan.service.js';
 
 @ApiTags('Pesanan')
 @ApiBearerAuth('JWT-auth')
@@ -50,7 +53,7 @@ export class PesananController {
   @ApiResponse({ status: 201, description: 'Draf pesanan berhasil dibuat' })
   createDraft(
     @Body(new ZodValidationPipe(createPesananDraftSchema))
-    dto: z.infer<typeof createPesananDraftSchema>,
+    dto: CreatePesananDraftDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.pesananService.createDraft(
@@ -70,7 +73,7 @@ export class PesananController {
     @Param('id', ParseUUIDPipe) id: string,
     @Headers('if-match') ifMatch: string | undefined,
     @Body(new ZodValidationPipe(editPesananSchema))
-    dto: z.infer<typeof editPesananSchema>,
+    dto: EditPesananDto,
   ) {
     return this.pesananService.editDraft(
       id,
@@ -90,7 +93,7 @@ export class PesananController {
   ajukanApproval(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(ajukanPesananApprovalSchema))
-    dto: z.infer<typeof ajukanPesananApprovalSchema>,
+    dto: AjukanPesananApprovalDto,
   ) {
     return this.pesananService.ajukanApproval(id, dto);
   }
@@ -118,7 +121,7 @@ export class PesananController {
   penerimaan(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(penerimaanPesananSchema))
-    dto: z.infer<typeof penerimaanPesananSchema>,
+    dto: PenerimaanPesananDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.pesananService.penerimaan(id, dto, user.id);

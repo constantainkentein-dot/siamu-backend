@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { z } from 'zod';
 import { ApprovalService } from '../approval/approval.service.js';
+import { CreateKontenMenuDto } from './konten.schemas.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import {
   JenisApproval,
@@ -12,13 +12,6 @@ import {
 import { PengaturanService } from '../pengaturan/pengaturan.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-export const createKontenMenuSchema = z.object({
-  menuHarianId: z.string().uuid(),
-  kanal: z.enum(['wa', 'story']),
-  gaya: z.string().trim().min(1).max(60).default('santai'),
-  teks: z.string().trim().min(1),
-});
-
 const KNOWN_CLAIMS = ['halal', 'tanpa msg', 'non msg', 'organik', 'bebas pengawet'];
 
 @Injectable()
@@ -29,7 +22,7 @@ export class KontenService {
     private readonly approvalService: ApprovalService,
   ) {}
 
-  async create(dto: z.infer<typeof createKontenMenuSchema>) {
+  async create(dto: CreateKontenMenuDto) {
     const mh = await this.prisma.menuHarian.findUnique({
       where: { id: dto.menuHarianId },
       include: { items: { include: { menu: true } } },

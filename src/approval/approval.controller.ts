@@ -15,7 +15,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { z } from 'zod';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/types/auth.types.js';
@@ -26,7 +25,11 @@ import {
   ApiZodBody,
 } from '../common/swagger/swagger.util.js';
 import { PeranPengguna, StatusApproval } from '../generated/prisma/enums.js';
-import { ApprovalService, decideApprovalSchema } from './approval.service.js';
+import {
+  type DecideApprovalDto,
+  decideApprovalSchema,
+} from './approval.schemas.js';
+import { ApprovalService } from './approval.service.js';
 
 @ApiTags('Approval Center')
 @ApiBearerAuth('JWT-auth')
@@ -78,7 +81,7 @@ export class ApprovalController {
   decide(
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(decideApprovalSchema))
-    dto: z.infer<typeof decideApprovalSchema>,
+    dto: DecideApprovalDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.approvalService.decide(id, dto, {

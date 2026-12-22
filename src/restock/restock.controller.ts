@@ -6,14 +6,14 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { z } from 'zod';
 import { RequireIdempotency } from '../common/decorators/idempotent.decorator.js';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe.js';
 import {
   ApiIdempotencyHeader,
   ApiZodBody,
 } from '../common/swagger/swagger.util.js';
-import { hitungRestockSchema, RestockService } from './restock.service.js';
+import { type HitungRestockDto, hitungRestockSchema } from './restock.schemas.js';
+import { RestockService } from './restock.service.js';
 
 @ApiTags('Restock')
 @ApiBearerAuth('JWT-auth')
@@ -31,7 +31,7 @@ export class RestockController {
   @ApiResponse({ status: 201, description: 'Daftar kekurangan bahan dan opsi supplier terbaik' })
   hitung(
     @Body(new ZodValidationPipe(hitungRestockSchema))
-    dto: z.infer<typeof hitungRestockSchema>,
+    dto: HitungRestockDto,
   ) {
     return this.restockService.hitung(dto);
   }

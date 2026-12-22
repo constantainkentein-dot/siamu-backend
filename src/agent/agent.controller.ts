@@ -20,7 +20,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { z } from 'zod';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/types/auth.types.js';
@@ -32,10 +31,12 @@ import {
 } from '../common/swagger/swagger.util.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import {
-  AgentService,
+  type ExtractNotaDto,
   extractNotaSchema,
+  type StartAgentRunDto,
   startAgentRunSchema,
-} from './agent.service.js';
+} from './agent.schemas.js';
+import { AgentService } from './agent.service.js';
 
 @ApiTags('Agent AI (Mastra)')
 @ApiBearerAuth('JWT-auth')
@@ -116,7 +117,7 @@ export class AgentController {
   })
   startRun(
     @Body(new ZodValidationPipe(startAgentRunSchema))
-    dto: z.infer<typeof startAgentRunSchema>,
+    dto: StartAgentRunDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.agentService.startRun(dto, user);
@@ -179,7 +180,7 @@ export class AgentController {
   })
   extractNota(
     @Body(new ZodValidationPipe(extractNotaSchema))
-    dto: z.infer<typeof extractNotaSchema>,
+    dto: ExtractNotaDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.agentService.extractNota(dto, user);

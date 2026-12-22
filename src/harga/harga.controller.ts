@@ -6,7 +6,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { z } from 'zod';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/types/auth.types.js';
@@ -18,9 +17,10 @@ import {
 } from '../common/swagger/swagger.util.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import {
+  type CreatePermintaanUbahHargaDto,
   createPermintaanUbahHargaSchema,
-  HargaService,
-} from './harga.service.js';
+} from './harga.schemas.js';
+import { HargaService } from './harga.service.js';
 
 @ApiTags('Harga Jual')
 @ApiBearerAuth('JWT-auth')
@@ -37,7 +37,7 @@ export class HargaController {
   @ApiResponse({ status: 201, description: 'Draf permintaan ubah harga dibuat' })
   create(
     @Body(new ZodValidationPipe(createPermintaanUbahHargaSchema))
-    dto: z.infer<typeof createPermintaanUbahHargaSchema>,
+    dto: CreatePermintaanUbahHargaDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.hargaService.createRequest(dto, user.peran);

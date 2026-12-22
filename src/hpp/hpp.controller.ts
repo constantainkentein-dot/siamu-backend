@@ -6,14 +6,14 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { z } from 'zod';
 import { RequireIdempotency } from '../common/decorators/idempotent.decorator.js';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe.js';
 import {
   ApiIdempotencyHeader,
   ApiZodBody,
 } from '../common/swagger/swagger.util.js';
-import { hitungHppSchema, HppService } from './hpp.service.js';
+import { type HitungHppDto, hitungHppSchema } from './hpp.schemas.js';
+import { HppService } from './hpp.service.js';
 
 @ApiTags('HPP')
 @ApiBearerAuth('JWT-auth')
@@ -31,7 +31,7 @@ export class HppController {
   @ApiResponse({ status: 201, description: 'Hasil perhitungan HPP & margin per menu' })
   hitung(
     @Body(new ZodValidationPipe(hitungHppSchema))
-    dto: z.infer<typeof hitungHppSchema>,
+    dto: HitungHppDto,
   ) {
     return this.hppService.hitung(dto);
   }

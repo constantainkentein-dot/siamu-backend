@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { z } from 'zod';
 import { ApprovalService } from '../approval/approval.service.js';
+import {
+  AjukanPesananApprovalDto,
+  CreatePesananDraftDto,
+  EditPesananDto,
+  PenerimaanPesananDto,
+} from './pesanan.schemas.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import { roundHalfUp } from '../common/utils/math.util.js';
 import {
@@ -9,53 +14,6 @@ import {
 } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StokService } from '../stok/stok.service.js';
-
-export const createPesananDraftSchema = z.object({
-  supplierId: z.string().uuid(),
-  usulanRestockId: z.string().uuid().optional(),
-  items: z
-    .array(
-      z.object({
-        bahanId: z.string().uuid(),
-        qty: z.number().positive(),
-        satuan: z.string().trim().min(1).max(60),
-        hargaSatuan: z.number().min(0),
-      }),
-    )
-    .min(1),
-});
-
-export const editPesananSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        bahanId: z.string().uuid(),
-        qty: z.number().positive(),
-        satuan: z.string().trim().min(1).max(60),
-        hargaSatuan: z.number().min(0),
-      }),
-    )
-    .min(1),
-});
-
-export const ajukanPesananApprovalSchema = z.object({
-  overrideMinOrder: z.boolean().optional(),
-});
-
-export const penerimaanPesananSchema = z.object({
-  nomorNota: z.string().trim().max(100).optional(),
-  items: z
-    .array(
-      z.object({
-        bahanId: z.string().uuid(),
-        qty: z.number().positive(),
-        satuan: z.string().trim().min(1),
-        hargaTotal: z.number().min(0),
-        tglKedaluwarsa: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-      }),
-    )
-    .optional(),
-});
 
 @Injectable()
 export class PesananService {
@@ -66,7 +24,7 @@ export class PesananService {
   ) {}
 
   async createDraft(
-    dto: z.infer<typeof createPesananDraftSchema>,
+    dto: CreatePesananDraftDto,
     dibuatOlehAgen: boolean,
   ) {
     const supplier = await this.prisma.supplier.findUnique({
@@ -119,7 +77,7 @@ export class PesananService {
 
   async editDraft(
     id: string,
-    dto: z.infer<typeof editPesananSchema>,
+    dto: EditPesananDto,
     expectedVersion: number,
   ) {
     const existing = await this.prisma.pesanan.findUnique({
@@ -184,7 +142,7 @@ export class PesananService {
 
   async ajukanApproval(
     id: string,
-    dto: z.infer<typeof ajukanPesananApprovalSchema>,
+    dto: AjukanPesananApprovalDto,
   ) {
     const pesanan = await this.prisma.pesanan.findUnique({
       where: { id },
@@ -262,7 +220,7 @@ export class PesananService {
 
   async penerimaan(
     id: string,
-    dto: z.infer<typeof penerimaanPesananSchema>,
+    dto: PenerimaanPesananDto,
     penggunaId: string,
   ) {
     const pesanan = await this.prisma.pesanan.findUnique({

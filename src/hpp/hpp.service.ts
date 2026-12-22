@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { z } from 'zod';
 import { DomainException } from '../common/exceptions/domain.exception.js';
+import { HitungHppDto } from './hpp.schemas.js';
 import { getJakartaDateString, parseDateOnly } from '../common/utils/date.util.js';
 import {
   ceilToStep,
@@ -17,13 +17,6 @@ import { PengaturanService } from '../pengaturan/pengaturan.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 export type HppMethodInput = 'FEFO_BATCH' | 'WEIGHTED_AVG' | 'LAST_PURCHASE';
-
-export const hitungHppSchema = z.object({
-  menuIds: z.array(z.string().uuid()).min(1),
-  metode: z.enum(['FEFO_BATCH', 'WEIGHTED_AVG', 'LAST_PURCHASE']).optional(),
-  allowIncomplete: z.boolean().optional(),
-  persistSnapshot: z.boolean().optional().default(true),
-});
 
 export interface HppItemBreakdown {
   bahanId: string;
@@ -62,7 +55,7 @@ export class HppService {
     private readonly pengaturan: PengaturanService,
   ) {}
 
-  async hitung(dto: z.infer<typeof hitungHppSchema>): Promise<HppResult[]> {
+  async hitung(dto: HitungHppDto): Promise<HppResult[]> {
     const defaultMetode = await this.pengaturan.get('metode_hpp_default');
     const globalTargetMargin = await this.pengaturan.get('target_margin_pct');
     const stepHargaRp = await this.pengaturan.get('step_harga_rp');
