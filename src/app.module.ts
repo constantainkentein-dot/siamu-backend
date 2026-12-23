@@ -20,10 +20,12 @@ import { PesananModule } from './pesanan/pesanan.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { RestockModule } from './restock/restock.module.js';
 import { StokModule } from './stok/stok.module.js';
+import { StorageModule } from './storage/storage.module.js';
 
 @Module({
   imports: [
     PrismaModule,
+    StorageModule,
     PengaturanModule,
     AuditModule,
     AuthModule,

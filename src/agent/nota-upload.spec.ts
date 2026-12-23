@@ -27,7 +27,18 @@ describe('Nota Upload (JPG / PNG / PDF)', () => {
     delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
 
     try {
-      const svc = createServiceWithSpy();
+      const svc = createServiceWithSpy() as AgentService & {
+        extractNota: ReturnType<typeof vi.fn>;
+        storageService: { uploadNota: ReturnType<typeof vi.fn> };
+      };
+      svc.storageService = {
+        uploadNota: vi.fn().mockResolvedValue({
+          driver: 's3',
+          bucket: 'siamu-nota',
+          key: 'nota/2026-12-23/test.pdf',
+          url: 'http://192.168.1.50:9000/siamu-nota/nota/2026-12-23/test.pdf',
+        }),
+      };
       const buf = Buffer.from('fake-bytes');
 
       for (const mimetype of ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf']) {
@@ -36,8 +47,14 @@ describe('Nota Upload (JPG / PNG / PDF)', () => {
           { rawText: 'Ayam Fillet 3 kg 114000', nomorNota: 'N-1' },
           mockUser,
         );
-        expect(res).toEqual({ imporId: 'imp-1', status: 'menunggu_konfirmasi' });
+        expect(res).toEqual({
+          imporId: 'imp-1',
+          status: 'menunggu_konfirmasi',
+          fileUrl: 'http://192.168.1.50:9000/siamu-nota/nota/2026-12-23/test.pdf',
+          storageDriver: 's3',
+        });
       }
+      expect(svc.storageService.uploadNota).toHaveBeenCalledTimes(4);
       expect(svc.extractNota).toHaveBeenCalledTimes(4);
     } finally {
       if (prevKey) process.env.GEMINI_API_KEY = prevKey;

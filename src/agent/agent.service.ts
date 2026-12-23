@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Mastra } from '@mastra/core/mastra';
 import { z } from 'zod';
+import { StorageService } from '../storage/storage.service.js';
 import { ApprovalService } from '../approval/approval.service.js';
 import { ExtractNotaDto, StartAgentRunDto } from './agent.schemas.js';
 import { AuthenticatedUser } from '../auth/types/auth.types.js';
@@ -57,6 +58,7 @@ export class AgentService {
     private readonly policyEngine: PolicyEngineService,
     private readonly menuValidator: MenuValidator,
     private readonly numberValidator: NumberValidator,
+    @Optional() private readonly storageService?: StorageService,
   ) {
     this.tools = {
       ...createStockTools({
@@ -422,15 +424,29 @@ export class AgentService {
       );
     }
 
-    return this.extractNota(
+    const uploaded = this.storageService
+      ? await this.storageService.uploadNota({
+          buffer: file.buffer,
+          mimetype: normalizedMime,
+        })
+      : null;
+
+    const result = await this.extractNota(
       {
         rawText: extractedRawText,
+        fileUrl: uploaded?.url,
         nomorNota: meta.nomorNota,
         tglNota: meta.tglNota,
         supplierId: meta.supplierId,
       },
       user,
     );
+
+    return {
+      ...result,
+      fileUrl: uploaded?.url ?? null,
+      storageDriver: uploaded?.driver ?? null,
+    };
   }
 
   /**

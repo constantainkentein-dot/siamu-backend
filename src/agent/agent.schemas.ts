@@ -18,6 +18,7 @@ export type StartAgentRunDto = z.infer<typeof startAgentRunSchema>;
 
 export const extractNotaSchema = z.object({
   rawText: z.string().trim().min(1).max(20_000),
+  fileUrl: z.string().trim().max(500).optional(),
   supplierId: z.string().uuid().optional(),
   nomorNota: z.string().trim().max(100).optional(),
   tglNota: z

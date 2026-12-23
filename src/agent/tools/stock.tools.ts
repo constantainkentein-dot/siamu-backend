@@ -201,6 +201,7 @@ export function createStockTools(deps: StockToolsDeps) {
         .string()
         .min(1)
         .describe('Teks mentah hasil OCR/foto nota belanja'),
+      fileUrl: z.string().max(500).optional(),
       supplierId: z.string().uuid().optional(),
       nomorNota: z.string().max(100).optional(),
       tglNota: z
@@ -227,6 +228,7 @@ export function createStockTools(deps: StockToolsDeps) {
       const impor = await deps.stokService.createImpor(
         {
           tipe: 'foto_nota',
+          fileUrl: input.fileUrl,
           supplierId: input.supplierId,
           nomorNota: input.nomorNota,
           tglNota: input.tglNota ?? runtime.tanggal,
