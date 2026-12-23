@@ -142,22 +142,27 @@ enum StatusBatchStok {
 // ============================================================================
 
 model Warung {
-  id         String   @id @default(uuid()) @db.Uuid
-  nama       String   @db.VarChar(150)
-  alamat     String?
-  kontak     String?  @db.VarChar(120)
-  aktif      Boolean  @default(true)
-  dibuatPada DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+  id           String   @id @default(uuid()) @db.Uuid
+  nama         String   @db.VarChar(150)
+  alamat       String?
+  kontak       String?  @db.VarChar(120)
+  jamBuka      String   @default("08:00") @map("jam_buka") @db.VarChar(5)
+  jamTutup     String   @default("20:00") @map("jam_tutup") @db.VarChar(5)
+  langkahPorsi Int      @default(1) @map("langkah_porsi")
+  bufferPersen Int      @default(10) @map("buffer_persen")
+  aktif        Boolean  @default(true)
+  dibuatPada   DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
 
-  pengguna   Pengguna[]
-  bahan      Bahan[]
-  suppliers  Supplier[]
-  menus      Menu[]
-  menuHarian MenuHarian[]
-  pesanan    Pesanan[]
-  approvals  Approval[]
-  agentRuns  AgentRun[]
-  auditLogs  AuditLog[]
+  pengguna       Pengguna[]
+  bahan          Bahan[]
+  suppliers      Supplier[]
+  menus          Menu[]
+  menuHarian     MenuHarian[]
+  pesanan        Pesanan[]
+  approvals      Approval[]
+  agentRuns      AgentRun[]
+  auditLogs      AuditLog[]
+  evaluasiHarian EvaluasiHarian[]
 
   @@map("warung")
 }
@@ -359,21 +364,27 @@ model MutasiStok {
 // ============================================================================
 
 model Menu {
-  id               String  @id @default(uuid()) @db.Uuid
-  warungId         String? @map("warung_id") @db.Uuid
-  nama             String  @db.VarChar(150)
-  kategori         String? @db.VarChar(80)
-  jumlahPorsiResep Int     @default(1) @map("jumlah_porsi_resep")
-  hargaJual        Decimal @map("harga_jual") @db.Decimal(14, 2)
-  targetMarginPct  Decimal @default(0) @map("target_margin_pct") @db.Decimal(6, 2)
-  aktif            Boolean @default(true)
-  version          Int     @default(1)
+  id                 String   @id @default(uuid()) @db.Uuid
+  warungId           String?  @map("warung_id") @db.Uuid
+  nama               String   @db.VarChar(150)
+  kategori           String?  @db.VarChar(80)
+  jumlahPorsiResep   Int      @default(1) @map("jumlah_porsi_resep")
+  hargaJual          Decimal  @map("harga_jual") @db.Decimal(14, 2)
+  targetMarginPct    Decimal  @default(0) @map("target_margin_pct") @db.Decimal(6, 2)
+  kapasitasPorsi     Int?     @map("kapasitas_porsi")
+  hargaAcuanPesaing  Decimal? @map("harga_acuan_pesaing") @db.Decimal(14, 2)
+  targetPorsiBerikut Int?     @map("target_porsi_berikut")
+  aktif              Boolean  @default(true)
+  version            Int      @default(1)
 
   warung               Warung?               @relation(fields: [warungId], references: [id], onDelete: SetNull)
   resepItems           ResepItem[]
   snapshotHpps         SnapshotHpp[]
   menuHarianItems      MenuHarianItem[]
   permintaanUbahHargas PermintaanUbahHarga[]
+  evaluasiItems        EvaluasiItem[]
+  saranPenyesuaian     SaranPenyesuaian[]
+  pemantauanHarga      PemantauanHarga[]
 
   @@index([warungId])
   @@map("menu")
@@ -710,4 +721,205 @@ model RejectedPayload {
   dibuatPada  DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
 
   @@map("rejected_payload")
+}
+
+// ============================================================================
+// 9. Modul Evaluasi Harian Adaptif & Kuesioner Dinamis (SRS-02)
+// ============================================================================
+
+enum TipeHariEvaluasi {
+  KERJA
+  AKHIR_PEKAN
+  LIBUR
+
+  @@map("tipe_hari_evaluasi")
+}
+
+enum StatusEvaluasi {
+  BERJALAN
+  MENUNGGU_JAWABAN
+  SELESAI
+  DATA_KURANG
+  GAGAL
+
+  @@map("status_evaluasi")
+}
+
+enum KeluhanHarga {
+  TIDAK_ADA
+  SEDIKIT
+  BANYAK
+  TIDAK_TAHU
+
+  @@map("keluhan_harga")
+}
+
+enum KendalaTambah {
+  BISA_TAMBAH
+  TERBATAS_BAHAN
+  TERBATAS_KAPASITAS
+  TIDAK_TAHU
+
+  @@map("kendala_tambah")
+}
+
+enum StatusSesiPertanyaan {
+  DIAJUKAN
+  DIJAWAB
+  DILEWATI
+  KEDALUWARSA
+
+  @@map("status_sesi_pertanyaan")
+}
+
+enum KodePertanyaan {
+  PORSI_SISA
+  KEHABISAN
+  JAM_HABIS
+  PEMINTA_TAK_TERLAYANI
+  KELUHAN_HARGA
+  KENDALA_TAMBAH
+  TARGET_PORSI
+  TAKARAN_BAHAN
+  CATATAN
+
+  @@map("kode_pertanyaan")
+}
+
+enum JenisSaranPenyesuaian {
+  KUANTITAS
+  HARGA
+
+  @@map("jenis_saran_penyesuaian")
+}
+
+enum StatusSaranPenyesuaian {
+  DRAF
+  DITERAPKAN
+  DIABAIKAN
+  MENUNGGU_APPROVAL
+  DITOLAK
+  KEDALUWARSA
+
+  @@map("status_saran_penyesuaian")
+}
+
+model EvaluasiHarian {
+  id         String           @id @default(uuid()) @db.Uuid
+  warungId   String?          @map("warung_id") @db.Uuid
+  tanggal    DateTime         @db.Date
+  tipeHari   TipeHariEvaluasi @map("tipe_hari")
+  status     StatusEvaluasi   @default(BERJALAN)
+  pemicu     String           @default("MANUAL") @db.VarChar(30)
+  runId      String?          @map("run_id") @db.Uuid
+  ringkasan  String?
+  dibuatPada DateTime         @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  warung Warung?            @relation(fields: [warungId], references: [id], onDelete: SetNull)
+  items  EvaluasiItem[]
+  sesi   SesiPertanyaan[]
+  saran  SaranPenyesuaian[]
+
+  @@unique([warungId, tanggal])
+  @@index([tanggal])
+  @@map("evaluasi_harian")
+}
+
+model EvaluasiItem {
+  id                  String         @id @default(uuid()) @db.Uuid
+  evaluasiId          String         @map("evaluasi_id") @db.Uuid
+  menuId              String         @map("menu_id") @db.Uuid
+  porsiDisiapkan      Int            @map("porsi_disiapkan")
+  porsiTerjual        Int            @map("porsi_terjual")
+  porsiSisa           Int            @map("porsi_sisa")
+  sellThroughPersen   Decimal        @map("sell_through_persen") @db.Decimal(6, 2)
+  kehabisan           Boolean        @default(false)
+  jamHabis            String?        @map("jam_habis") @db.VarChar(5)
+  kecepatanHabis      Decimal?       @map("kecepatan_habis") @db.Decimal(5, 3)
+  pemintaTakTerlayani Int            @default(0) @map("peminta_tak_terlayani")
+  keluhanHarga        KeluhanHarga?  @map("keluhan_harga")
+  kendalaTambah       KendalaTambah? @map("kendala_tambah")
+
+  evaluasi EvaluasiHarian @relation(fields: [evaluasiId], references: [id], onDelete: Cascade)
+  menu     Menu           @relation(fields: [menuId], references: [id], onDelete: Restrict)
+
+  @@unique([evaluasiId, menuId])
+  @@map("evaluasi_item")
+}
+
+model SesiPertanyaan {
+  id              String               @id @default(uuid()) @db.Uuid
+  evaluasiId      String?              @map("evaluasi_id") @db.Uuid
+  imporStokId     String?              @map("impor_stok_id") @db.Uuid
+  runId           String?              @map("run_id") @db.Uuid
+  ronde           Int                  @default(1)
+  status          StatusSesiPertanyaan @default(DIAJUKAN)
+  pertanyaanJson  Json                 @map("pertanyaan_json")
+  drafJson        Json                 @default("{}") @map("draf_json")
+  dibuatPada      DateTime             @default(now()) @map("dibuat_pada") @db.Timestamptz
+  kedaluwarsaPada DateTime             @map("kedaluwarsa_pada") @db.Timestamptz
+
+  evaluasi EvaluasiHarian?     @relation(fields: [evaluasiId], references: [id], onDelete: Cascade)
+  jawaban  JawabanPertanyaan[]
+
+  @@index([evaluasiId])
+  @@index([imporStokId])
+  @@map("sesi_pertanyaan")
+}
+
+model JawabanPertanyaan {
+  id           String         @id @default(uuid()) @db.Uuid
+  sesiId       String         @map("sesi_id") @db.Uuid
+  pertanyaanId String         @map("pertanyaan_id") @db.VarChar(80)
+  kode         KodePertanyaan
+  nilaiJson    Json           @map("nilai_json")
+  dijawabOleh  String?        @map("dijawab_oleh") @db.Uuid
+  dibuatPada   DateTime       @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  sesi SesiPertanyaan @relation(fields: [sesiId], references: [id], onDelete: Cascade)
+
+  @@unique([sesiId, pertanyaanId])
+  @@map("jawaban_pertanyaan")
+}
+
+model SaranPenyesuaian {
+  id            String                 @id @default(uuid()) @db.Uuid
+  evaluasiId    String                 @map("evaluasi_id") @db.Uuid
+  menuId        String                 @map("menu_id") @db.Uuid
+  jenis         JenisSaranPenyesuaian
+  nilaiLama     Decimal                @map("nilai_lama") @db.Decimal(14, 2)
+  nilaiBaru     Decimal                @map("nilai_baru") @db.Decimal(14, 2)
+  satuan        String                 @db.VarChar(20)
+  kekuatan      String?                @db.VarChar(20)
+  alasan        String
+  dasarJson     Json                   @map("dasar_json")
+  peringatan    Json                   @default("[]")
+  status        StatusSaranPenyesuaian @default(DRAF)
+  approvalId    String?                @map("approval_id") @db.Uuid
+  dibuatPada    DateTime               @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  evaluasi EvaluasiHarian @relation(fields: [evaluasiId], references: [id], onDelete: Cascade)
+  menu     Menu           @relation(fields: [menuId], references: [id], onDelete: Restrict)
+
+  @@index([evaluasiId])
+  @@index([menuId])
+  @@map("saran_penyesuaian")
+}
+
+model PemantauanHarga {
+  id                 String   @id @default(uuid()) @db.Uuid
+  menuId             String   @map("menu_id") @db.Uuid
+  hargaLama          Decimal  @map("harga_lama") @db.Decimal(14, 2)
+  hargaBaru          Decimal  @map("harga_baru") @db.Decimal(14, 2)
+  mulaiTanggal       DateTime @map("mulai_tanggal") @db.Date
+  avgTerjualSebelum  Decimal  @map("avg_terjual_sebelum") @db.Decimal(10, 2)
+  avgTerjualSesudah  Decimal? @map("avg_terjual_sesudah") @db.Decimal(10, 2)
+  status             String   @default("DIPANTAU") @db.VarChar(30)
+  catatan            String?
+  dibuatPada         DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  menu Menu @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@index([menuId, status])
+  @@map("pemantauan_harga")
 }

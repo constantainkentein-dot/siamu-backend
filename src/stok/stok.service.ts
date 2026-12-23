@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { DomainException } from '../common/exceptions/domain.exception.js';
+import { KuesionerService } from '../kuesioner/kuesioner.service.js';
 import {
   addDays,
   diffDays,
@@ -76,6 +77,7 @@ export class StokService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly pengaturan: PengaturanService,
+    @Optional() private readonly kuesionerService?: KuesionerService,
   ) {}
 
   async createImpor(
@@ -311,7 +313,22 @@ export class StokService {
         },
       });
 
-      return { impor: updatedImpor, batches: createdBatches };
+      const confirmedBahanIds = Array.from(
+        new Set(createdBatches.map((b) => b.bahanId)),
+      );
+      const preProductionSession = this.kuesionerService
+        ? await this.kuesionerService.createPreProductionSessionForImpor(
+            impor.id,
+            confirmedBahanIds,
+            tx,
+          )
+        : null;
+
+      return {
+        impor: updatedImpor,
+        batches: createdBatches,
+        preProductionSession,
+      };
     });
   }
 

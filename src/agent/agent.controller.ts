@@ -195,7 +195,7 @@ export class AgentController {
     }),
   )
   @ApiOperation({
-    summary: 'Unggah foto nota (JPG/PNG/WebP max 10 MB) untuk ekstraksi vision menjadi draf impor stok',
+    summary: 'Unggah foto atau dokumen nota (JPG/PNG/PDF max 10 MB) untuk ekstraksi multimodal menjadi draf impor stok',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({

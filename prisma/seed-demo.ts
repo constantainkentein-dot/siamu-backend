@@ -5,9 +5,13 @@ import { hashPassword } from '../src/auth/utils/password.util.js';
 import { addDays, getJakartaDateString, parseDateOnly } from '../src/common/utils/date.util.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import {
+  KeluhanHarga,
+  KendalaTambah,
   PeranPengguna,
   SatuanDasar,
   StatusBatchStok,
+  StatusEvaluasi,
+  TipeHariEvaluasi,
   TipeMutasiStok,
 } from '../src/generated/prisma/enums.js';
 
@@ -28,6 +32,12 @@ async function resetAndSeedDemo() {
 
   // Clean business tables in FK-safe order
   await prisma.$transaction(async (tx) => {
+    await tx.pemantauanHarga.deleteMany();
+    await tx.saranPenyesuaian.deleteMany();
+    await tx.jawabanPertanyaan.deleteMany();
+    await tx.sesiPertanyaan.deleteMany();
+    await tx.evaluasiItem.deleteMany();
+    await tx.evaluasiHarian.deleteMany();
     await tx.auditLog.deleteMany();
     await tx.rejectedPayload.deleteMany();
     await tx.outbox.deleteMany();
@@ -202,7 +212,7 @@ async function resetAndSeedDemo() {
   });
 
   // Menus & Recipes
-  await prisma.menu.create({
+  const menuGeprek = await prisma.menu.create({
     data: {
       warungId: warung.id,
       nama: 'Ayam Geprek Sambal Rawit',
@@ -221,7 +231,7 @@ async function resetAndSeedDemo() {
     },
   });
 
-  await prisma.menu.create({
+  const menuKuning = await prisma.menu.create({
     data: {
       warungId: warung.id,
       nama: 'Ayam Goreng Kuning',
@@ -298,6 +308,59 @@ async function resetAndSeedDemo() {
       },
     ],
   });
+
+  // 14-day synthetic evaluation history (SRS-02 Section 6 & FR-DEM-01)
+  for (let daysAgo = 14; daysAgo >= 1; daysAgo--) {
+    const dStr = addDays(todayStr, -daysAgo);
+    const dDate = parseDateOnly(dStr);
+    const dow = dDate.getUTCDay();
+    const tipeHari =
+      dow === 0 || dow === 6
+        ? TipeHariEvaluasi.AKHIR_PEKAN
+        : TipeHariEvaluasi.KERJA;
+
+    const geprekTerjual = daysAgo % 3 === 0 ? 19 : 20;
+    const geprekHabis = geprekTerjual === 20;
+    const kuningTerjual = 13 + (daysAgo % 4); // 13..16 of 20 (consistent leftovers)
+
+    await prisma.evaluasiHarian.create({
+      data: {
+        warungId: warung.id,
+        tanggal: dDate,
+        tipeHari,
+        status: StatusEvaluasi.SELESAI,
+        pemicu: 'SEEDER_14H',
+        items: {
+          create: [
+            {
+              menuId: menuGeprek.id,
+              porsiDisiapkan: 20,
+              porsiTerjual: geprekTerjual,
+              porsiSisa: 20 - geprekTerjual,
+              sellThroughPersen: (geprekTerjual / 20) * 100,
+              kehabisan: geprekHabis,
+              jamHabis: geprekHabis ? '13:00' : null,
+              kecepatanHabis: geprekHabis ? 0.417 : null,
+              pemintaTakTerlayani: geprekHabis ? 3 : 0,
+              keluhanHarga: KeluhanHarga.TIDAK_ADA,
+              kendalaTambah: KendalaTambah.TERBATAS_KAPASITAS,
+            },
+            {
+              menuId: menuKuning.id,
+              porsiDisiapkan: 20,
+              porsiTerjual: kuningTerjual,
+              porsiSisa: 20 - kuningTerjual,
+              sellThroughPersen: (kuningTerjual / 20) * 100,
+              kehabisan: false,
+              pemintaTakTerlayani: 0,
+              keluhanHarga: KeluhanHarga.TIDAK_ADA,
+              kendalaTambah: KendalaTambah.BISA_TAMBAH,
+            },
+          ],
+        },
+      },
+    });
+  }
 
   console.log(
     `Demo reset & seed complete! Warung: ${warung.nama} | Pemilik: ${pemilik.email} | Staf: ${staf.email}`,

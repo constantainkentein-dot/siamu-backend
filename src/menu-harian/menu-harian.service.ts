@@ -163,10 +163,12 @@ export class MenuHarianService {
 
         if (maxSupportedPortions < minPorsi) continue;
 
+        const preferredPortions =
+          menu.targetPorsiBerikut ?? (portionsToUseExpiring || maxPorsiPerMenu);
         const targetPorsi = Math.max(
           minPorsi,
           Math.min(
-            portionsToUseExpiring || maxPorsiPerMenu,
+            preferredPortions,
             maxPorsiPerMenu,
             maxSupportedPortions,
           ),

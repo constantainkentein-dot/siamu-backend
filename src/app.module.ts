@@ -8,9 +8,11 @@ import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { IdempotencyInterceptor } from './common/interceptors/idempotency.interceptor.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
+import { EvaluasiModule } from './evaluasi/evaluasi.module.js';
 import { HargaModule } from './harga/harga.module.js';
 import { HppModule } from './hpp/hpp.module.js';
 import { KontenModule } from './konten/konten.module.js';
+import { KuesionerModule } from './kuesioner/kuesioner.module.js';
 import { MasterDataModule } from './master-data/master-data.module.js';
 import { MenuHarianModule } from './menu-harian/menu-harian.module.js';
 import { PengaturanModule } from './pengaturan/pengaturan.module.js';
@@ -35,6 +37,8 @@ import { StokModule } from './stok/stok.module.js';
     PesananModule,
     HargaModule,
     KontenModule,
+    KuesionerModule,
+    EvaluasiModule,
     AgentModule,
   ],
   controllers: [AppController],
