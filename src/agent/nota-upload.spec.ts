@@ -33,10 +33,9 @@ describe('Nota Upload (JPG / PNG / PDF)', () => {
       };
       svc.storageService = {
         uploadNota: vi.fn().mockResolvedValue({
-          driver: 's3',
-          bucket: 'siamu-nota',
+          driver: 'local',
           key: 'nota/2026-12-23/test.pdf',
-          url: 'http://192.168.1.50:9000/siamu-nota/nota/2026-12-23/test.pdf',
+          url: '/api/v1/storage/nota/2026-12-23/test.pdf',
         }),
       };
       const buf = Buffer.from('fake-bytes');
@@ -50,8 +49,8 @@ describe('Nota Upload (JPG / PNG / PDF)', () => {
         expect(res).toEqual({
           imporId: 'imp-1',
           status: 'menunggu_konfirmasi',
-          fileUrl: 'http://192.168.1.50:9000/siamu-nota/nota/2026-12-23/test.pdf',
-          storageDriver: 's3',
+          fileUrl: '/api/v1/storage/nota/2026-12-23/test.pdf',
+          storageDriver: 'local',
         });
       }
       expect(svc.storageService.uploadNota).toHaveBeenCalledTimes(4);
