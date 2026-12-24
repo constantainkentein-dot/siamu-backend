@@ -42,6 +42,8 @@ COPY --from=build /app/dist ./dist
 COPY prisma ./prisma
 COPY prisma7.config.ts ./
 
+RUN mkdir -p /app/uploads && chown -R bun:bun /app/uploads
+
 USER bun
 EXPOSE 3000
 

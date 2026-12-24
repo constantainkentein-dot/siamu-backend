@@ -27,7 +27,8 @@ describe('Nota Upload (JPG / PNG / PDF)', () => {
     delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
 
     try {
-      const svc = createServiceWithSpy() as AgentService & {
+      const svc = createServiceWithSpy() as unknown as {
+        extractNotaFromImage: AgentService['extractNotaFromImage'];
         extractNota: ReturnType<typeof vi.fn>;
         storageService: { uploadNota: ReturnType<typeof vi.fn> };
       };
@@ -85,5 +86,122 @@ describe('Nota Upload (JPG / PNG / PDF)', () => {
         mockUser,
       ),
     ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+  });
+
+  it('async mode immediately returns 202 diproses payload and completes staging in background', async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    const prevGoogleKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+
+    try {
+      const svc = Object.create(AgentService.prototype) as unknown as {
+        extractNotaFromImage: AgentService['extractNotaFromImage'];
+        logger: { warn: ReturnType<typeof vi.fn> };
+        storageService: { uploadNota: ReturnType<typeof vi.fn> };
+        stokService: {
+          createPendingNotaImpor: ReturnType<typeof vi.fn>;
+          completePendingNotaImpor: ReturnType<typeof vi.fn>;
+          failPendingNotaImpor: ReturnType<typeof vi.fn>;
+        };
+      };
+      svc.logger = { warn: vi.fn() };
+      svc.storageService = {
+        uploadNota: vi.fn().mockResolvedValue({
+          driver: 'local',
+          key: 'nota/2026-12-24/async.jpg',
+          url: '/api/v1/storage/nota/2026-12-24/async.jpg',
+        }),
+      };
+      svc.stokService = {
+        createPendingNotaImpor: vi.fn().mockResolvedValue({
+          id: 'imp-async-1',
+          status: 'diproses',
+          fileUrl: '/api/v1/storage/nota/2026-12-24/async.jpg',
+        }),
+        completePendingNotaImpor: vi.fn().mockResolvedValue({
+          id: 'imp-async-1',
+          status: 'menunggu_konfirmasi',
+        }),
+        failPendingNotaImpor: vi.fn().mockResolvedValue({}),
+      };
+
+      const buf = Buffer.from('jpg-bytes');
+      const res = await svc.extractNotaFromImage(
+        { buffer: buf, mimetype: 'image/jpeg', originalname: 'nota.jpg', size: buf.length },
+        { rawText: 'Ayam Fillet 2 kg 72000', nomorNota: 'N-ASYNC-1', async: true },
+        mockUser,
+      );
+
+      expect(res).toEqual({
+        imporId: 'imp-async-1',
+        status: 'diproses',
+        fileUrl: '/api/v1/storage/nota/2026-12-24/async.jpg',
+        storageDriver: 'local',
+        async: true,
+      });
+
+      // Allow background promise microtasks to settle
+      await new Promise((r) => setTimeout(r, 20));
+      expect(svc.stokService.completePendingNotaImpor).toHaveBeenCalledTimes(1);
+      expect(svc.stokService.failPendingNotaImpor).not.toHaveBeenCalled();
+    } finally {
+      if (prevKey) process.env.GEMINI_API_KEY = prevKey;
+      if (prevGoogleKey) process.env.GOOGLE_GENERATIVE_AI_API_KEY = prevGoogleKey;
+    }
+  });
+
+  it('async mode transitions impor_stok to ditolak with error message if background vision fails', async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    const prevGoogleKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+
+    try {
+      const svc = Object.create(AgentService.prototype) as unknown as {
+        extractNotaFromImage: AgentService['extractNotaFromImage'];
+        logger: { warn: ReturnType<typeof vi.fn> };
+        storageService: { uploadNota: ReturnType<typeof vi.fn> };
+        stokService: {
+          createPendingNotaImpor: ReturnType<typeof vi.fn>;
+          completePendingNotaImpor: ReturnType<typeof vi.fn>;
+          failPendingNotaImpor: ReturnType<typeof vi.fn>;
+        };
+      };
+      svc.logger = { warn: vi.fn() };
+      svc.storageService = {
+        uploadNota: vi.fn().mockResolvedValue({
+          driver: 'local',
+          key: 'nota/2026-12-24/fail.jpg',
+          url: '/api/v1/storage/nota/2026-12-24/fail.jpg',
+        }),
+      };
+      svc.stokService = {
+        createPendingNotaImpor: vi.fn().mockResolvedValue({
+          id: 'imp-async-fail',
+          status: 'diproses',
+        }),
+        completePendingNotaImpor: vi.fn(),
+        failPendingNotaImpor: vi.fn().mockResolvedValue({}),
+      };
+
+      const buf = Buffer.from('jpg-bytes');
+      const res = await svc.extractNotaFromImage(
+        { buffer: buf, mimetype: 'image/jpeg', originalname: 'nota.jpg', size: buf.length },
+        { async: true },
+        mockUser,
+      );
+
+      expect(res.status).toBe('diproses');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(svc.stokService.failPendingNotaImpor).toHaveBeenCalledWith(
+        'imp-async-fail',
+        expect.stringContaining('GEMINI_API_KEY'),
+      );
+      expect(svc.stokService.completePendingNotaImpor).not.toHaveBeenCalled();
+    } finally {
+      if (prevKey) process.env.GEMINI_API_KEY = prevKey;
+      if (prevGoogleKey) process.env.GOOGLE_GENERATIVE_AI_API_KEY = prevGoogleKey;
+    }
   });
 });

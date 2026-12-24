@@ -622,17 +622,24 @@ model Approval {
 // ============================================================================
 
 model AgentRun {
-  id         String    @id @default(uuid()) @db.Uuid
-  warungId   String?   @map("warung_id") @db.Uuid
-  penggunaId String    @map("pengguna_id") @db.Uuid
-  pemicu     String    @db.VarChar(120)
-  mulai      DateTime  @default(now()) @db.Timestamptz
-  selesai    DateTime? @db.Timestamptz
-  status     String    @db.VarChar(40)
+  id           String    @id @default(uuid()) @db.Uuid
+  warungId     String?   @map("warung_id") @db.Uuid
+  penggunaId   String    @map("pengguna_id") @db.Uuid
+  tujuan       String    @default("SUSUN_MENU") @db.VarChar(40)
+  pemicu       String    @db.VarChar(120)
+  model        String?   @db.VarChar(120)
+  inputTokens  Int       @default(0) @map("input_tokens")
+  outputTokens Int       @default(0) @map("output_tokens")
+  totalTokens  Int       @default(0) @map("total_tokens")
+  simulasi     Boolean   @default(false)
+  mulai        DateTime  @default(now()) @db.Timestamptz
+  selesai      DateTime? @db.Timestamptz
+  status       String    @db.VarChar(40)
 
   warung    Warung?       @relation(fields: [warungId], references: [id], onDelete: SetNull)
   pengguna  Pengguna      @relation(fields: [penggunaId], references: [id], onDelete: Restrict)
   toolCalls ToolCallLog[]
+  events    RunEvent[]
 
   @@index([penggunaId])
   @@index([warungId])
@@ -640,19 +647,45 @@ model AgentRun {
 }
 
 model ToolCallLog {
-  id         String   @id @default(uuid()) @db.Uuid
-  runId      String   @map("run_id") @db.Uuid
-  namaTool   String   @map("nama_tool") @db.VarChar(100)
-  input      Json
-  output     Json?
-  status     String   @db.VarChar(40)
-  durasiMs   Int      @default(0) @map("durasi_ms")
-  dibuatPada DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+  id           String   @id @default(uuid()) @db.Uuid
+  runId        String   @map("run_id") @db.Uuid
+  namaTool     String   @map("nama_tool") @db.VarChar(100)
+  input        Json
+  output       Json?
+  status       String   @db.VarChar(40)
+  durasiMs     Int      @default(0) @map("durasi_ms")
+  inputTokens  Int      @default(0) @map("input_tokens")
+  outputTokens Int      @default(0) @map("output_tokens")
+  totalTokens  Int      @default(0) @map("total_tokens")
+  dibuatPada   DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
 
   run AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
 
   @@index([runId])
   @@map("tool_call_log")
+}
+
+model RunEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  runId      String   @map("run_id") @db.Uuid
+  seq        Int
+  event      String   @db.VarChar(60)
+  data       Json
+  dibuatPada DateTime @default(now()) @map("dibuat_pada") @db.Timestamptz
+
+  run AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, seq])
+  @@index([runId, seq])
+  @@map("run_event")
+}
+
+model HariLibur {
+  tanggal  DateTime @id @db.Date
+  nama     String   @db.VarChar(150)
+  nasional Boolean  @default(true)
+
+  @@map("hari_libur")
 }
 
 // ============================================================================
@@ -812,6 +845,9 @@ model EvaluasiHarian {
   status     StatusEvaluasi   @default(BERJALAN)
   pemicu     String           @default("MANUAL") @db.VarChar(30)
   runId      String?          @map("run_id") @db.Uuid
+  ronde      Int              @default(0)
+  simulasi   Boolean          @default(false)
+  versi      Int              @default(1)
   ringkasan  String?
   dibuatPada DateTime         @default(now()) @map("dibuat_pada") @db.Timestamptz
 
@@ -853,6 +889,8 @@ model SesiPertanyaan {
   imporStokId     String?              @map("impor_stok_id") @db.Uuid
   runId           String?              @map("run_id") @db.Uuid
   ronde           Int                  @default(1)
+  maksRonde       Int                  @default(2) @map("maks_ronde")
+  versi           Int                  @default(1)
   status          StatusSesiPertanyaan @default(DIAJUKAN)
   pertanyaanJson  Json                 @map("pertanyaan_json")
   drafJson        Json                 @default("{}") @map("draf_json")
@@ -872,6 +910,7 @@ model JawabanPertanyaan {
   sesiId       String         @map("sesi_id") @db.Uuid
   pertanyaanId String         @map("pertanyaan_id") @db.VarChar(80)
   kode         KodePertanyaan
+  status       String         @default("DIJAWAB") @db.VarChar(20)
   nilaiJson    Json           @map("nilai_json")
   dijawabOleh  String?        @map("dijawab_oleh") @db.Uuid
   dibuatPada   DateTime       @default(now()) @map("dibuat_pada") @db.Timestamptz

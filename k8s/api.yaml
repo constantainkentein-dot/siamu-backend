@@ -21,6 +21,7 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        fsGroup: 1000
       imagePullSecrets:
         - name: ghcr-pull # opsional: hanya dipakai kalau package GHCR private
       initContainers:
@@ -68,6 +69,21 @@ spec:
               value: "7"
             - name: GEMINI_MODEL
               value: gemini-3.5-flash
+            - name: AGENT_MODEL
+              value: google/gemini-3.5-flash-lite
+            - name: DEMO_MODE
+              value: "false"
+            - name: AGENT_KILL_SWITCH
+              value: "false"
+            - name: AGENT_MAX_TOKENS_PER_RUN
+              value: "15000"
+            - name: UPLOAD_DIR
+              value: /app/uploads
+            - name: MASTRA_MEMORY_DRIVER
+              value: pg
+          volumeMounts:
+            - name: uploads
+              mountPath: /app/uploads
           resources:
             requests:
               cpu: 100m
@@ -76,19 +92,38 @@ spec:
               cpu: 600m
               memory: 448Mi
           startupProbe:
-            tcpSocket:
+            httpGet:
+              path: /api/v1/health
               port: 3000
             periodSeconds: 3
             failureThreshold: 40
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /api/v1/health
               port: 3000
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /api/v1/health
               port: 3000
             periodSeconds: 20
             failureThreshold: 3
+      volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: siamu-uploads
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: siamu-uploads
+  namespace: kenstein
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: Service

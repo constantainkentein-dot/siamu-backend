@@ -61,6 +61,8 @@ export interface StagedImportRow {
 interface StagedImportPayload {
   rows: StagedImportRow[];
   duplicateSuspected: boolean;
+  error?: string | null;
+  injectionDetected?: boolean;
 }
 
 const STANDARD_UNIT_CONVERSIONS: Record<
@@ -128,6 +130,95 @@ export class StokService {
     });
 
     return this.formatImporResponse(created);
+  }
+
+  async createPendingNotaImpor(params: {
+    penggunaId: string;
+    fileUrl?: string | null;
+    nomorNota?: string;
+    supplierId?: string;
+    tglNota?: string;
+  }) {
+    const payload: StagedImportPayload = {
+      rows: [],
+      duplicateSuspected: false,
+      error: null,
+    };
+
+    const created = await this.prisma.imporStok.create({
+      data: {
+        penggunaId: params.penggunaId,
+        tipe: TipeImporStok.foto_nota,
+        fileUrl: params.fileUrl ?? null,
+        nomorNota: params.nomorNota ?? null,
+        supplierId: params.supplierId ?? null,
+        tglNota: params.tglNota ? parseDateOnly(params.tglNota) : null,
+        hasilEkstraksi: payload as unknown as Prisma.InputJsonValue,
+        status: StatusImporStok.diproses,
+      },
+    });
+
+    return this.formatImporResponse(created);
+  }
+
+  async completePendingNotaImpor(
+    imporId: string,
+    params: {
+      rows: z.infer<typeof imporRowInputSchema>[];
+      tglNota?: string;
+      nomorNota?: string;
+      supplierId?: string;
+      injectionDetected?: boolean;
+    },
+  ) {
+    const stagedRows: StagedImportRow[] = [];
+    for (const raw of params.rows) {
+      stagedRows.push(await this.stageRow(raw, params.tglNota));
+    }
+
+    const duplicateSuspected = await this.checkDuplicateImport({
+      tipe: 'foto_nota',
+      nomorNota: params.nomorNota,
+      supplierId: params.supplierId,
+      tglNota: params.tglNota,
+    });
+
+    const payload: StagedImportPayload = {
+      rows: stagedRows,
+      duplicateSuspected,
+      error: null,
+      ...(params.injectionDetected ? { injectionDetected: true } : {}),
+    };
+
+    const updated = await this.prisma.imporStok.update({
+      where: { id: imporId },
+      data: {
+        hasilEkstraksi: payload as unknown as Prisma.InputJsonValue,
+        status: StatusImporStok.menunggu_konfirmasi,
+        version: { increment: 1 },
+      },
+    });
+
+    return this.formatImporResponse(updated);
+  }
+
+  async failPendingNotaImpor(imporId: string, errorMessage: string) {
+    const payload: StagedImportPayload = {
+      rows: [],
+      duplicateSuspected: false,
+      error: errorMessage,
+    };
+
+    const updated = await this.prisma.imporStok.update({
+      where: { id: imporId },
+      data: {
+        hasilEkstraksi: payload as unknown as Prisma.InputJsonValue,
+        status: StatusImporStok.ditolak,
+        version: { increment: 1 },
+      },
+    });
+
+    return this.formatImporResponse(updated);
   }
 
   async getImpor(id: string) {
@@ -843,6 +934,7 @@ export class StokService {
     penggunaId: string;
     tipe: TipeImporStok;
     status: StatusImporStok;
+    fileUrl?: string | null;
     nomorNota: string | null;
     supplierId: string | null;
     totalNota: Prisma.Decimal | null;
@@ -856,12 +948,14 @@ export class StokService {
       id: impor.id,
       tipe: impor.tipe,
       status: impor.status,
+      fileUrl: impor.fileUrl ?? null,
       nomorNota: impor.nomorNota,
       supplierId: impor.supplierId,
       totalNota: impor.totalNota ? Number(impor.totalNota) : null,
       tglNota: impor.tglNota ? formatDateOnly(impor.tglNota) : null,
       duplicateSuspected: payload?.duplicateSuspected ?? false,
       rows: payload?.rows ?? [],
+      extractionError: payload?.error ?? null,
       version: impor.version,
       dibuatPada: impor.dibuatPada,
     };

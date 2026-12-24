@@ -4,6 +4,7 @@ export const mulaiEvaluasiSchema = z.object({
   tanggal: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   pemicu: z.enum(['MANUAL', 'AKHIR_HARI', 'SETELAH_NOTA']).default('MANUAL'),
   tipeHari: z.enum(['KERJA', 'AKHIR_PEKAN', 'LIBUR']).optional(),
+  modeDemo: z.boolean().optional(),
 });
 
 export type MulaiEvaluasiDto = z.infer<typeof mulaiEvaluasiSchema>;

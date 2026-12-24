@@ -1,10 +1,18 @@
-import { rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { StorageService } from './storage.service.js';
 
-describe('StorageService (local ./uploads)', () => {
+describe('StorageService (local ./uploads & UPLOAD_DIR)', () => {
+  const prevUploadDir = process.env.UPLOAD_DIR;
+
   afterEach(async () => {
+    if (prevUploadDir === undefined) {
+      delete process.env.UPLOAD_DIR;
+    } else {
+      process.env.UPLOAD_DIR = prevUploadDir;
+    }
     await rm(path.join(process.cwd(), 'uploads'), {
       recursive: true,
       force: true,
@@ -12,6 +20,7 @@ describe('StorageService (local ./uploads)', () => {
   });
 
   it('uploads and reads back from local ./uploads storage', async () => {
+    delete process.env.UPLOAD_DIR;
     const service = new StorageService();
     const payload = Buffer.from('jpg-bytes-123');
     const res = await service.uploadNota({
@@ -29,7 +38,31 @@ describe('StorageService (local ./uploads)', () => {
     expect(loaded.buffer.equals(payload)).toBe(true);
   });
 
+  it('uses custom UPLOAD_DIR when configured', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'siamu-upload-test-'));
+    process.env.UPLOAD_DIR = tmpDir;
+
+    try {
+      const service = new StorageService();
+      expect(service.getUploadDir()).toBe(path.resolve(tmpDir));
+
+      const payload = Buffer.from('%PDF-1.4-custom-dir');
+      const res = await service.uploadNota({
+        buffer: payload,
+        mimetype: 'application/pdf',
+      });
+
+      const [, date, filename] = res.key.split('/');
+      const loaded = await service.readNota(date, filename);
+      expect(loaded.mimetype).toBe('application/pdf');
+      expect(loaded.buffer.equals(payload)).toBe(true);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects path traversal and invalid filenames, and throws NOT_FOUND for missing files', async () => {
+    delete process.env.UPLOAD_DIR;
     const service = new StorageService();
 
     await expect(

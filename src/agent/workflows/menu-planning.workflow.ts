@@ -23,11 +23,13 @@ import {
   sanitizeUntrustedData,
 } from '../agent.context.js';
 import { PolicyEngineService } from '../policies/policy-engine.service.js';
+import type { AgentMemoryService } from '../memory/agent-memory.service.js';
 import { MenuValidator } from '../validators/menu.validator.js';
 import { NumberValidator } from '../validators/number.validator.js';
 
 export const menuPlanningInputSchema = z.object({
   runId: z.string().uuid(),
+  warungId: z.string().uuid().nullable().optional(),
   penggunaId: z.string().uuid(),
   peran: z.nativeEnum(PeranPengguna).default(PeranPengguna.pemilik),
   tanggal: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -79,6 +81,7 @@ export interface MenuPlanningWorkflowDeps {
   kontenService: KontenService;
   pengaturan: PengaturanService;
   prisma: PrismaService;
+  agentMemory?: AgentMemoryService;
   activeRuntimes: Map<string, AgentRuntimeState>;
   rejectedPayloadHashes: Set<string>;
 }
@@ -197,8 +200,18 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
 
       try {
         const requestContext = createMastraRequestContext(runtime);
+        const plannerMemoryOptions = deps.agentMemory
+          ? {
+              memory: {
+                resource: deps.agentMemory.getResourceId(input.warungId),
+                thread: deps.agentMemory.getPlannerThreadId(input.runId),
+                options: { readOnly: true },
+              },
+            }
+          : {};
         const result = await deps.agent.generate(prompt, {
           requestContext,
+          ...plannerMemoryOptions,
           maxSteps: runtime.maxSteps,
           maxProcessorRetries: 10,
           abortSignal: runtime.abortController.signal,

@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Mastra } from '@mastra/core/mastra';
 import { z } from 'zod';
 import { StorageService } from '../storage/storage.service.js';
@@ -21,14 +21,17 @@ import {
   AgentRuntimeState,
   createAgentRuntimeState,
   createMastraRequestContext,
+  sanitizeUntrustedData,
 } from './agent.context.js';
 import { createMenuPlannerAgent } from './agents/menu.planner.agent.js';
+import { AgentMemoryService } from './memory/agent-memory.service.js';
+import { CostGuardService } from './policies/cost-guard.service.js';
 import { PolicyEngineService } from './policies/policy-engine.service.js';
 import { createApprovalTools } from './tools/approval.tools.js';
 import { createHppTools } from './tools/hpp.tools.js';
 import { createMenuTools } from './tools/menu.tools.js';
 import { createRecipeTools } from './tools/recipe.tools.js';
-import { createStockTools } from './tools/stock.tools.js';
+import { createStockTools, parseNotaLines } from './tools/stock.tools.js';
 import { createSupplierTools } from './tools/supplier.tools.js';
 import { MenuValidator } from './validators/menu.validator.js';
 import { NumberValidator } from './validators/number.validator.js';
@@ -39,6 +42,7 @@ import {
 
 @Injectable()
 export class AgentService {
+  private readonly logger = new Logger(AgentService.name);
   private readonly mastra: Mastra;
   private readonly tools: Record<string, any>;
   private readonly activeRuntimes = new Map<string, AgentRuntimeState>();
@@ -59,6 +63,8 @@ export class AgentService {
     private readonly menuValidator: MenuValidator,
     private readonly numberValidator: NumberValidator,
     @Optional() private readonly storageService?: StorageService,
+    @Optional() private readonly costGuard?: CostGuardService,
+    @Optional() private readonly agentMemory?: AgentMemoryService,
   ) {
     this.tools = {
       ...createStockTools({
@@ -89,7 +95,10 @@ export class AgentService {
       }),
     };
 
-    const menuPlannerAgent = createMenuPlannerAgent(this.tools);
+    const menuPlannerAgent = createMenuPlannerAgent(
+      this.tools,
+      this.agentMemory?.getPlannerMemory(),
+    );
     const menuPlanningWorkflow = createMenuPlanningWorkflow({
       agent: menuPlannerAgent,
       policyEngine: this.policyEngine,
@@ -104,6 +113,7 @@ export class AgentService {
       kontenService: this.kontenService,
       pengaturan: this.pengaturan,
       prisma: this.prisma,
+      agentMemory: this.agentMemory,
       activeRuntimes: this.activeRuntimes,
       rejectedPayloadHashes: this.rejectedPayloadHashes,
     });
@@ -126,15 +136,27 @@ export class AgentService {
     dto: StartAgentRunDto,
     user: AuthenticatedUser,
   ) {
+    if (this.costGuard) {
+      await this.costGuard.assertWithinRateLimit(user.warungId ?? null);
+    }
+    const killSwitch = this.costGuard
+      ? await this.costGuard.isKillSwitchEnabled()
+      : process.env.AGENT_KILL_SWITCH === 'true';
+    const isDemo = Boolean(dto.modeDemo || process.env.DEMO_MODE === 'true');
+    const effectiveMode = killSwitch ? 'aturan' : dto.mode;
+
     const tanggal = dto.tanggal ?? getJakartaDateString();
-    const pemicu = dto.modeDemo
+    const pemicu = isDemo
       ? `demo:${dto.tujuan}`.slice(0, 120)
       : dto.tujuan.slice(0, 120);
 
     const agentRun = await this.prisma.agentRun.create({
       data: {
+        warungId: user.warungId ?? null,
         penggunaId: user.id,
+        tujuan: 'SUSUN_MENU',
         pemicu,
+        simulasi: isDemo,
         status: 'berjalan',
       },
     });
@@ -144,7 +166,7 @@ export class AgentService {
       penggunaId: user.id,
       peran: user.peran,
       tanggal,
-      modeDemo: dto.modeDemo,
+      modeDemo: isDemo,
       rejectedPayloadHashes: Array.from(this.rejectedPayloadHashes),
     });
     this.activeRuntimes.set(agentRun.id, runtime);
@@ -156,14 +178,15 @@ export class AgentService {
         const wfResult = await run.start({
           inputData: {
             runId: agentRun.id,
+            warungId: user.warungId ?? null,
             penggunaId: user.id,
             peran: user.peran,
             tanggal,
             tujuan: dto.tujuan,
             targetPorsi: dto.targetPorsi,
             catatan: dto.catatan,
-            mode: dto.mode,
-            modeDemo: dto.modeDemo,
+            mode: effectiveMode,
+            modeDemo: isDemo,
             fallbackOnLlmError: dto.fallbackOnLlmError,
             maxSteps: runtime.maxSteps,
             maxDurationMs: runtime.maxDurationMs,
@@ -340,7 +363,13 @@ export class AgentService {
 
   async extractNotaFromImage(
     file: { buffer: Buffer; mimetype: string; originalname: string; size: number } | undefined,
-    meta: { nomorNota?: string; tglNota?: string; supplierId?: string; rawText?: string },
+    meta: {
+      nomorNota?: string;
+      tglNota?: string;
+      supplierId?: string;
+      rawText?: string;
+      async?: boolean;
+    },
     user: AuthenticatedUser,
   ) {
     if (!file) {
@@ -368,9 +397,71 @@ export class AgentService {
       );
     }
 
+    // Store file on persistent local/PVC folder before running Vision extraction
+    const uploaded = this.storageService
+      ? await this.storageService.uploadNota({
+          buffer: file.buffer,
+          mimetype: normalizedMime,
+        })
+      : null;
+
+    if (meta.async === true) {
+      const pending = await this.stokService.createPendingNotaImpor({
+        penggunaId: user.id,
+        fileUrl: uploaded?.url ?? null,
+        nomorNota: meta.nomorNota,
+        supplierId: meta.supplierId,
+        tglNota: meta.tglNota,
+      });
+
+      void this.processNotaUploadInBackground(
+        pending.id,
+        file,
+        normalizedMime,
+        meta,
+      );
+
+      return {
+        imporId: pending.id,
+        status: pending.status,
+        fileUrl: uploaded?.url ?? null,
+        storageDriver: uploaded?.driver ?? null,
+        async: true,
+      };
+    }
+
+    const extractedRawText = await this.runVisionExtraction(
+      file,
+      normalizedMime,
+      meta.rawText,
+    );
+
+    const result = await this.extractNota(
+      {
+        rawText: extractedRawText,
+        fileUrl: uploaded?.url,
+        nomorNota: meta.nomorNota,
+        tglNota: meta.tglNota,
+        supplierId: meta.supplierId,
+      },
+      user,
+    );
+
+    return {
+      ...result,
+      fileUrl: uploaded?.url ?? null,
+      storageDriver: uploaded?.driver ?? null,
+    };
+  }
+
+  private async runVisionExtraction(
+    file: { buffer: Buffer },
+    normalizedMime: string,
+    fallbackRawText?: string,
+  ): Promise<string> {
     const apiKey =
       process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY;
-    let extractedRawText = meta.rawText?.trim() || '';
+    let extractedRawText = fallbackRawText?.trim() || '';
 
     if (apiKey) {
       const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -424,29 +515,57 @@ export class AgentService {
       );
     }
 
-    const uploaded = this.storageService
-      ? await this.storageService.uploadNota({
-          buffer: file.buffer,
-          mimetype: normalizedMime,
-        })
-      : null;
+    return extractedRawText;
+  }
 
-    const result = await this.extractNota(
-      {
-        rawText: extractedRawText,
-        fileUrl: uploaded?.url,
+  private async processNotaUploadInBackground(
+    imporId: string,
+    file: { buffer: Buffer },
+    normalizedMime: string,
+    meta: {
+      nomorNota?: string;
+      tglNota?: string;
+      supplierId?: string;
+      rawText?: string;
+    },
+  ): Promise<void> {
+    try {
+      const extractedRawText = await this.runVisionExtraction(
+        file,
+        normalizedMime,
+        meta.rawText,
+      );
+      const tanggal = meta.tglNota ?? getJakartaDateString();
+      const sanitized = sanitizeUntrustedData(extractedRawText, 'nota');
+      const parsedRows = parseNotaLines(extractedRawText, tanggal);
+
+      if (parsedRows.length === 0) {
+        await this.stokService.failPendingNotaImpor(
+          imporId,
+          'Tidak ada baris item terstruktur yang dapat diekstrak dari dokumen nota',
+        );
+        return;
+      }
+
+      await this.stokService.completePendingNotaImpor(imporId, {
+        tglNota: tanggal,
         nomorNota: meta.nomorNota,
-        tglNota: meta.tglNota,
         supplierId: meta.supplierId,
-      },
-      user,
-    );
-
-    return {
-      ...result,
-      fileUrl: uploaded?.url ?? null,
-      storageDriver: uploaded?.driver ?? null,
-    };
+        injectionDetected: sanitized.injectionDetected,
+        rows: parsedRows.map((r) => ({
+          ...r,
+          rawText: sanitized.wrapped,
+        })),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Async nota extraction failed for ${imporId}: ${msg}`);
+      try {
+        await this.stokService.failPendingNotaImpor(imporId, msg);
+      } catch {
+        // Best-effort status transition
+      }
+    }
   }
 
   /**

@@ -11,10 +11,15 @@ import {
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
+  KATALOG_PERTANYAAN,
+  stripControlChars,
+} from './katalog-pertanyaan.js';
+import {
   JawabSesiDto,
   KODE_PERTANYAAN,
   KodePertanyaanType,
-  NilaiJawaban,
+  NilaiJawabanTerisi,
+  normalizeJawabanItems,
   PertanyaanItem,
   TIPE_PERTANYAAN,
 } from './kuesioner.schemas.js';
@@ -61,6 +66,13 @@ export class KuesionerService {
         throw new DomainException(
           'VALIDATION_FAILED',
           `Tipe pertanyaan '${q.tipe}' tidak valid`,
+        );
+      }
+      const catalogRule = KATALOG_PERTANYAAN[q.kode];
+      if (catalogRule && q.tipe !== catalogRule.tipe) {
+        throw new DomainException(
+          'VALIDATION_FAILED',
+          `Tipe pertanyaan '${q.tipe}' tidak cocok dengan katalog '${catalogRule.tipe}' untuk kode '${q.kode}'`,
         );
       }
       if (allowedCodes && q.kode !== 'CATATAN' && !allowedCodes.has(q.kode)) {
@@ -149,7 +161,6 @@ export class KuesionerService {
       });
     }
 
-    // Check confirmed bahan not yet used in any recipe item
     if (questions.length < 5 && confirmedBahanIds.length > 0) {
       const existingResepBahan = await db.resepItem.findMany({
         where: { bahanId: { in: confirmedBahanIds } },
@@ -197,6 +208,7 @@ export class KuesionerService {
       data: {
         imporStokId,
         ronde: 1,
+        maksRonde: 1,
         status: StatusSesiPertanyaan.DIAJUKAN,
         pertanyaanJson: validated as unknown as Prisma.InputJsonValue,
         drafJson: {} as Prisma.InputJsonValue,
@@ -205,12 +217,28 @@ export class KuesionerService {
     });
   }
 
-  async getSession(sesiId: string, actorRole: PeranPengguna) {
+  async getSession(
+    sesiId: string,
+    actorRole: PeranPengguna,
+    actorWarungId?: string | null,
+  ) {
     const sesi = await this.prisma.sesiPertanyaan.findUnique({
       where: { id: sesiId },
+      include: { evaluasi: { select: { warungId: true } } },
     });
     if (!sesi) {
       throw new DomainException('NOT_FOUND', 'Sesi pertanyaan tidak ditemukan');
+    }
+
+    if (
+      actorWarungId &&
+      sesi.evaluasi?.warungId &&
+      sesi.evaluasi.warungId !== actorWarungId
+    ) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Akses ditolak: sesi kuesioner bukan milik warung Anda',
+      );
     }
 
     if (
@@ -222,8 +250,8 @@ export class KuesionerService {
         data: { status: StatusSesiPertanyaan.KEDALUWARSA },
       });
       throw new DomainException(
-        'STATE_CONFLICT',
-        'Sesi pertanyaan sudah kedaluwarsa (SESI_KEDALUWARSA)',
+        'SESI_KEDALUWARSA',
+        'Sesi pertanyaan sudah kedaluwarsa',
       );
     }
 
@@ -242,7 +270,11 @@ export class KuesionerService {
 
     return {
       ...sesi,
+      maksRonde: sesi.maksRonde ?? 2,
+      versi: sesi.versi ?? 1,
       pertanyaan: visibleQuestions,
+      draf: (sesi.drafJson as Record<string, unknown>) ?? {},
+      waktuServer: new Date().toISOString(),
     };
   }
 
@@ -250,30 +282,64 @@ export class KuesionerService {
     sesiId: string,
     dto: JawabSesiDto,
     actorRole: PeranPengguna,
+    actorWarungId?: string | null,
   ) {
-    const sesi = await this.getSession(sesiId, actorRole);
+    const sesi = await this.getSession(sesiId, actorRole, actorWarungId);
     if (sesi.status !== StatusSesiPertanyaan.DIAJUKAN) {
       throw new DomainException(
         'STATE_CONFLICT',
         `Sesi berada pada status ${sesi.status}`,
       );
     }
-
-    const draf = { ...(sesi.drafJson as Record<string, NilaiJawaban>) };
-    for (const ans of dto.jawaban) {
-      draf[ans.pertanyaanId] = ans.nilai;
+    if (dto.versi !== undefined && sesi.versi !== dto.versi) {
+      throw new DomainException(
+        'VERSION_CONFLICT',
+        'Versi sesi pertanyaan tidak cocok; silakan muat ulang',
+      );
     }
 
-    return this.prisma.sesiPertanyaan.update({
+    const qMap = new Map(sesi.pertanyaan.map((q) => [q.id, q]));
+    const normalized = normalizeJawabanItems(dto.jawaban);
+    const draf = { ...(sesi.drafJson as Record<string, unknown>) };
+
+    for (const ans of normalized) {
+      const q = qMap.get(ans.pertanyaanId);
+      if (!q) {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
+          `Pertanyaan '${ans.pertanyaanId}' tidak ditemukan atau tidak sesuai peran`,
+        );
+      }
+      if (ans.status === 'DIJAWAB') {
+        const sanitizedNilai = this.validateAnswerValue(q, ans.nilai);
+        draf[ans.pertanyaanId] = { status: 'DIJAWAB', nilai: sanitizedNilai };
+      } else {
+        draf[ans.pertanyaanId] = { status: ans.status };
+      }
+    }
+
+    const updated = await this.prisma.sesiPertanyaan.update({
       where: { id: sesiId },
-      data: { drafJson: draf as Prisma.InputJsonValue },
+      data: {
+        drafJson: draf as Prisma.InputJsonValue,
+        versi: { increment: 1 },
+      },
     });
+
+    return {
+      ...updated,
+      maksRonde: updated.maksRonde ?? 2,
+      versi: updated.versi ?? 1,
+      pertanyaan: sesi.pertanyaan,
+      draf: (updated.drafJson as Record<string, unknown>) ?? {},
+      waktuServer: new Date().toISOString(),
+    };
   }
 
   async submitPreProductionAnswers(
     sesiId: string,
     dto: JawabSesiDto,
-    actor: { id: string; role: PeranPengguna },
+    actor: { id: string; role: PeranPengguna; warungId?: string | null },
   ) {
     const sesi = await this.prisma.sesiPertanyaan.findUnique({
       where: { id: sesiId },
@@ -281,15 +347,28 @@ export class KuesionerService {
     if (!sesi) {
       throw new DomainException('NOT_FOUND', 'Sesi pertanyaan tidak ditemukan');
     }
-    if (sesi.status === StatusSesiPertanyaan.KEDALUWARSA || sesi.kedaluwarsaPada <= new Date()) {
-      throw new DomainException('STATE_CONFLICT', 'SESI_KEDALUWARSA');
+    if (
+      sesi.status === StatusSesiPertanyaan.KEDALUWARSA ||
+      sesi.kedaluwarsaPada <= new Date()
+    ) {
+      throw new DomainException(
+        'SESI_KEDALUWARSA',
+        'Sesi pertanyaan sudah kedaluwarsa',
+      );
     }
     if (sesi.status !== StatusSesiPertanyaan.DIAJUKAN) {
       throw new DomainException('STATE_CONFLICT', `Sesi sudah ${sesi.status}`);
     }
+    if (dto.versi !== undefined && sesi.versi !== undefined && sesi.versi !== dto.versi) {
+      throw new DomainException(
+        'VERSION_CONFLICT',
+        'Versi sesi pertanyaan tidak cocok; silakan muat ulang',
+      );
+    }
 
     const questions = sesi.pertanyaanJson as unknown as PertanyaanItem[];
     const qMap = new Map(questions.map((q) => [q.id, q]));
+    const normalized = normalizeJawabanItems(dto.jawaban);
 
     const diffs: Array<{
       kode: KodePertanyaanType;
@@ -299,11 +378,11 @@ export class KuesionerService {
       nilaiBaru: number;
     }> = [];
 
-    for (const ans of dto.jawaban) {
+    for (const ans of normalized) {
       const q = qMap.get(ans.pertanyaanId);
       if (!q) {
         throw new DomainException(
-          'VALIDATION_FAILED',
+          'JAWABAN_TIDAK_VALID',
           `Pertanyaan '${ans.pertanyaanId}' tidak ditemukan di sesi ini`,
         );
       }
@@ -314,10 +393,10 @@ export class KuesionerService {
         );
       }
 
-      if (ans.nilai === null) {
-        if (q.wajib) {
+      if (ans.status !== 'DIJAWAB') {
+        if (q.wajib && ans.status === 'LEWATI') {
           throw new DomainException(
-            'VALIDATION_FAILED',
+            'JAWABAN_TIDAK_VALID',
             `Pertanyaan '${q.teks}' wajib diisi`,
           );
         }
@@ -328,8 +407,11 @@ export class KuesionerService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      for (const ans of dto.jawaban) {
+      for (const ans of normalized) {
         const q = qMap.get(ans.pertanyaanId)!;
+        const nilai =
+          ans.status === 'DIJAWAB' ? this.validateAnswerValue(q, ans.nilai) : null;
+
         await tx.jawabanPertanyaan.upsert({
           where: {
             sesiId_pertanyaanId: {
@@ -341,27 +423,25 @@ export class KuesionerService {
             sesiId: sesi.id,
             pertanyaanId: ans.pertanyaanId,
             kode: q.kode as KodePertanyaan,
+            status: ans.status,
             nilaiJson:
-              ans.nilai === null
-                ? Prisma.JsonNull
-                : (ans.nilai as Prisma.InputJsonValue),
+              nilai === null ? Prisma.JsonNull : (nilai as Prisma.InputJsonValue),
             dijawabOleh: actor.id,
           },
           update: {
+            status: ans.status,
             nilaiJson:
-              ans.nilai === null
-                ? Prisma.JsonNull
-                : (ans.nilai as Prisma.InputJsonValue),
+              nilai === null ? Prisma.JsonNull : (nilai as Prisma.InputJsonValue),
             dijawabOleh: actor.id,
           },
         });
 
-        if (ans.nilai === null) continue;
+        if (ans.status !== 'DIJAWAB' || nilai === null) continue;
 
-        if (q.kode === 'TARGET_PORSI' && q.resepId && typeof ans.nilai === 'number') {
+        if (q.kode === 'TARGET_PORSI' && q.resepId && typeof nilai === 'number') {
           const menu = await tx.menu.findUnique({ where: { id: q.resepId } });
           if (menu) {
-            const nextPorsi = Math.round(ans.nilai);
+            const nextPorsi = Math.round(nilai);
             diffs.push({
               kode: 'TARGET_PORSI',
               menuId: menu.id,
@@ -377,7 +457,7 @@ export class KuesionerService {
           q.kode === 'TAKARAN_BAHAN' &&
           q.resepId &&
           q.bahanId &&
-          typeof ans.nilai === 'number'
+          typeof nilai === 'number'
         ) {
           const bahan = await tx.bahan.findUnique({ where: { id: q.bahanId } });
           const existing = await tx.resepItem.findUnique({
@@ -389,18 +469,18 @@ export class KuesionerService {
               menuId: q.resepId,
               bahanId: q.bahanId,
               nilaiLama: existing ? Number(existing.qty) : null,
-              nilaiBaru: ans.nilai,
+              nilaiBaru: nilai,
             });
             await tx.resepItem.upsert({
               where: { menuId_bahanId: { menuId: q.resepId, bahanId: q.bahanId } },
               create: {
                 menuId: q.resepId,
                 bahanId: q.bahanId,
-                qty: ans.nilai,
+                qty: nilai,
                 satuanDasar: bahan.satuanDasar as SatuanDasar,
                 susutPct: 0,
               },
-              update: { qty: ans.nilai },
+              update: { qty: nilai },
             });
           }
         }
@@ -408,12 +488,16 @@ export class KuesionerService {
 
       const updatedSesi = await tx.sesiPertanyaan.update({
         where: { id: sesi.id },
-        data: { status: StatusSesiPertanyaan.DIJAWAB },
+        data: {
+          status: StatusSesiPertanyaan.DIJAWAB,
+          versi: { increment: 1 },
+        },
       });
 
       if (this.auditService) {
         await this.auditService.append(
           {
+            warungId: actor.warungId ?? null,
             actorType: 'user',
             actorId: actor.id,
             aksi: 'kuesioner.praproduksi_disimpan',
@@ -429,32 +513,117 @@ export class KuesionerService {
     });
   }
 
-  private validateAnswerValue(q: PertanyaanItem, nilai: NilaiJawaban) {
-    if (q.tipe === 'ANGKA' || q.tipe === 'SKALA') {
+  validateAnswerValue(
+    q: PertanyaanItem,
+    nilai: NilaiJawabanTerisi,
+  ): NilaiJawabanTerisi {
+    if (q.tipe === 'ANGKA') {
       if (typeof nilai !== 'number' || !Number.isFinite(nilai)) {
         throw new DomainException(
-          'VALIDATION_FAILED',
+          'JAWABAN_TIDAK_VALID',
           `Jawaban '${q.teks}' harus berupa angka`,
         );
       }
       if (q.angka && (nilai < q.angka.min || nilai > q.angka.maks)) {
         throw new DomainException(
-          'VALIDATION_FAILED',
+          'JAWABAN_TIDAK_VALID',
           `Jawaban '${q.teks}' harus antara ${q.angka.min} dan ${q.angka.maks}`,
         );
       }
-    } else if (q.tipe === 'YA_TIDAK' && typeof nilai !== 'boolean') {
-      throw new DomainException(
-        'VALIDATION_FAILED',
-        `Jawaban '${q.teks}' harus berupa boolean`,
-      );
-    } else if (q.tipe === 'WAKTU') {
-      if (typeof nilai !== 'string' || !/^\d{2}:\d{2}$/.test(nilai)) {
+      return nilai;
+    }
+
+    if (q.tipe === 'SKALA') {
+      if (typeof nilai !== 'number' || !Number.isFinite(nilai)) {
         throw new DomainException(
-          'VALIDATION_FAILED',
+          'JAWABAN_TIDAK_VALID',
+          `Jawaban '${q.teks}' harus berupa angka skala`,
+        );
+      }
+      const min = q.skala?.min ?? q.angka?.min ?? 1;
+      const maks = q.skala?.maks ?? q.angka?.maks ?? 5;
+      if (nilai < min || nilai > maks) {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
+          `Jawaban '${q.teks}' harus antara ${min} dan ${maks}`,
+        );
+      }
+      return Math.round(nilai);
+    }
+
+    if (q.tipe === 'YA_TIDAK') {
+      if (typeof nilai !== 'boolean') {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
+          `Jawaban '${q.teks}' harus berupa boolean`,
+        );
+      }
+      return nilai;
+    }
+
+    if (q.tipe === 'WAKTU') {
+      if (typeof nilai !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(nilai)) {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
           `Jawaban '${q.teks}' harus berformat HH:mm`,
         );
       }
+      if (q.waktu && (nilai < q.waktu.min || nilai > q.waktu.maks)) {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
+          `Jam '${nilai}' di luar jam operasional (${q.waktu.min} - ${q.waktu.maks})`,
+        );
+      }
+      return nilai;
     }
+
+    if (q.tipe === 'PILIHAN_TUNGGAL') {
+      if (typeof nilai !== 'string') {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
+          `Jawaban '${q.teks}' harus berupa satu pilihan`,
+        );
+      }
+      if (q.opsi && !q.opsi.some((o) => o.nilai === nilai)) {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
+          `Pilihan '${nilai}' tidak terdaftar pada pertanyaan ini`,
+        );
+      }
+      return nilai;
+    }
+
+    if (q.tipe === 'PILIHAN_GANDA') {
+      if (!Array.isArray(nilai)) {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
+          `Jawaban '${q.teks}' harus berupa daftar pilihan`,
+        );
+      }
+      if (q.opsi) {
+        const valid = new Set(q.opsi.map((o) => o.nilai));
+        if (nilai.some((v) => !valid.has(v))) {
+          throw new DomainException(
+            'JAWABAN_TIDAK_VALID',
+            `Terdapat pilihan di luar opsi yang tersedia`,
+          );
+        }
+      }
+      return nilai;
+    }
+
+    if (q.tipe === 'TEKS_PENDEK') {
+      if (typeof nilai !== 'string') {
+        throw new DomainException(
+          'JAWABAN_TIDAK_VALID',
+          `Jawaban '${q.teks}' harus berupa teks singkat`,
+        );
+      }
+      const maxLen = q.teksPendek?.maxLength ?? 140;
+      const clean = stripControlChars(nilai).slice(0, maxLen);
+      return clean;
+    }
+
+    return nilai;
   }
 }

@@ -32,6 +32,8 @@ async function resetAndSeedDemo() {
 
   // Clean business tables in FK-safe order
   await prisma.$transaction(async (tx) => {
+    await tx.runEvent.deleteMany();
+    await tx.hariLibur.deleteMany();
     await tx.pemantauanHarga.deleteMany();
     await tx.saranPenyesuaian.deleteMany();
     await tx.jawabanPertanyaan.deleteMany();
@@ -218,6 +220,7 @@ async function resetAndSeedDemo() {
       nama: 'Ayam Geprek Sambal Rawit',
       kategori: 'Lauk Utama',
       jumlahPorsiResep: 10,
+      kapasitasPorsi: 20,
       hargaJual: 18000,
       targetMarginPct: 50,
       resepItems: {
@@ -340,7 +343,7 @@ async function resetAndSeedDemo() {
               sellThroughPersen: (geprekTerjual / 20) * 100,
               kehabisan: geprekHabis,
               jamHabis: geprekHabis ? '13:00' : null,
-              kecepatanHabis: geprekHabis ? 0.417 : null,
+              kecepatanHabis: geprekHabis ? 0.35 : null,
               pemintaTakTerlayani: geprekHabis ? 3 : 0,
               keluhanHarga: KeluhanHarga.TIDAK_ADA,
               kendalaTambah: KendalaTambah.TERBATAS_KAPASITAS,
@@ -361,6 +364,15 @@ async function resetAndSeedDemo() {
       },
     });
   }
+
+  // Seed national holidays around competition window (Dec 2026 - Jan 2027)
+  await prisma.hariLibur.createMany({
+    data: [
+      { tanggal: parseDateOnly('2026-12-25'), nama: 'Hari Raya Natal', nasional: true },
+      { tanggal: parseDateOnly('2027-01-01'), nama: 'Tahun Baru Masehi 2027', nasional: true },
+    ],
+    skipDuplicates: true,
+  });
 
   console.log(
     `Demo reset & seed complete! Warung: ${warung.nama} | Pemilik: ${pemilik.email} | Staf: ${staf.email}`,

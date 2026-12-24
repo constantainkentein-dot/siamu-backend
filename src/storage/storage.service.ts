@@ -29,7 +29,13 @@ const FILENAME_REGEX = /^[0-9a-f-]+\.(jpg|png|pdf)$/i;
 
 @Injectable()
 export class StorageService {
-  private readonly localDir = path.join(process.cwd(), 'uploads');
+  private readonly localDir = path.resolve(
+    process.env.UPLOAD_DIR?.trim() || path.join(process.cwd(), 'uploads'),
+  );
+
+  getUploadDir(): string {
+    return this.localDir;
+  }
 
   async uploadNota(file: {
     buffer: Buffer;

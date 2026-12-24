@@ -3,8 +3,15 @@ export type ToolRiskLevel = 'R0' | 'R1' | 'R2';
 export interface ToolPolicyMetadata {
   id: string;
   risk: ToolRiskLevel;
-  category: 'stock' | 'recipe' | 'hpp' | 'menu' | 'supplier' | 'approval';
-  requiresValidator?: 'menu' | 'teks' | 'nota';
+  category:
+    | 'stock'
+    | 'recipe'
+    | 'hpp'
+    | 'menu'
+    | 'supplier'
+    | 'approval'
+    | 'evaluasi';
+  requiresValidator?: 'menu' | 'teks' | 'nota' | 'pertanyaan';
   description: string;
 }
 
@@ -117,5 +124,42 @@ export const TOOL_REGISTRY: Record<string, ToolPolicyMetadata> = {
     risk: 'R2',
     category: 'approval',
     description: 'Mengajukan permintaan approval publikasi teks menu WhatsApp/Story',
+  },
+  cari_celah_data: {
+    id: 'cari_celah_data',
+    risk: 'R0',
+    category: 'evaluasi',
+    description: 'Membaca daftar celah data evaluasi harian (SRS-02 FR-PTN-07)',
+  },
+  tanya_pemilik: {
+    id: 'tanya_pemilik',
+    risk: 'R1',
+    category: 'evaluasi',
+    requiresValidator: 'pertanyaan',
+    description: 'Menyusun sesi kuesioner adaptif untuk celah data tervalidasi katalog',
+  },
+  hitung_evaluasi_harian: {
+    id: 'hitung_evaluasi_harian',
+    risk: 'R0',
+    category: 'evaluasi',
+    description: 'Menghitung metrik BE-01..BE-05 secara deterministik',
+  },
+  hitung_porsi_berikut: {
+    id: 'hitung_porsi_berikut',
+    risk: 'R0',
+    category: 'evaluasi',
+    description: 'Menghitung saran target_porsi_berikut secara deterministik (BE-04)',
+  },
+  hitung_sinyal_harga: {
+    id: 'hitung_sinyal_harga',
+    risk: 'R0',
+    category: 'evaluasi',
+    description: 'Menghitung sinyal kenaikan harga dan batas aturan secara deterministik (BE-06..07)',
+  },
+  simpan_saran_penyesuaian: {
+    id: 'simpan_saran_penyesuaian',
+    risk: 'R1',
+    category: 'evaluasi',
+    description: 'Menyimpan saran kuantitas (DRAF) dan mengajukan R2 harga ke Approval Center',
   },
 };

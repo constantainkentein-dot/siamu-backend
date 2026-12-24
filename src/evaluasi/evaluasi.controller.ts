@@ -52,18 +52,41 @@ export class EvaluasiController {
   @ApiIdempotencyHeader()
   @ApiZodBody(mulaiEvaluasiSchema)
   @ApiResponse({ status: 202, description: 'Evaluasi dimulai (atau menunggu jawaban kuesioner)' })
+  @ApiResponse({ status: 409, description: 'RUN_AKTIF: masih ada run aktif untuk warung ini' })
   start(
     @Body(new ZodValidationPipe(mulaiEvaluasiSchema)) dto: MulaiEvaluasiDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.evaluasiService.startEvaluation(dto, { id: user.id });
+    return this.evaluasiService.startEvaluation(dto, {
+      id: user.id,
+      warungId: user.warungId ?? null,
+    });
   }
 
   @Get('evaluasi')
   @ApiOperation({ summary: 'Riwayat evaluasi harian (default 14 hari terakhir)' })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 14 })
-  list(@Query('limit') limit?: string) {
-    return this.evaluasiService.listEvaluations(limit ? Number(limit) : 14);
+  list(
+    @Query('limit') limit: string | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.evaluasiService.listEvaluations(
+      limit ? Number(limit) : 14,
+      user.warungId ?? null,
+    );
+  }
+
+  @Get('evaluasi/aktif')
+  @ApiOperation({
+    summary: 'Ambil sesi evaluasi aktif warung (untuk pemulihan tab/refresh)',
+  })
+  @ApiResponse({ status: 200, description: 'Evaluasi aktif dan sesi kuesioner jika ada' })
+  getActive(@CurrentUser() user: AuthenticatedUser) {
+    return this.evaluasiService.getActiveEvaluation({
+      id: user.id,
+      role: user.peran,
+      warungId: user.warungId ?? null,
+    });
   }
 
   @Get('evaluasi/sesi/:sesiId')
@@ -73,14 +96,21 @@ export class EvaluasiController {
     @Param('sesiId', ParseUUIDPipe) sesiId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.kuesionerService.getSession(sesiId, user.peran);
+    return this.kuesionerService.getSession(
+      sesiId,
+      user.peran,
+      user.warungId ?? null,
+    );
   }
 
   @Get('evaluasi/:id')
   @ApiOperation({ summary: 'Detail evaluasi harian beserta item & saran penyesuaian' })
   @ApiParam({ name: 'id', format: 'uuid' })
-  getOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.evaluasiService.getEvaluation(id);
+  getOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.evaluasiService.getEvaluation(id, user.warungId ?? null);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
@@ -93,7 +123,12 @@ export class EvaluasiController {
     @Body(new ZodValidationPipe(jawabSesiSchema)) dto: JawabSesiDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.kuesionerService.saveDraft(sesiId, dto, user.peran);
+    return this.kuesionerService.saveDraft(
+      sesiId,
+      dto,
+      user.peran,
+      user.warungId ?? null,
+    );
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
@@ -112,6 +147,7 @@ export class EvaluasiController {
     return this.evaluasiService.answerEvaluationSession(sesiId, dto, {
       id: user.id,
       role: user.peran,
+      warungId: user.warungId ?? null,
     });
   }
 
@@ -126,7 +162,11 @@ export class EvaluasiController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.evaluasiService.terapkanSaran(id, user.id);
+    return this.evaluasiService.terapkanSaran(
+      id,
+      user.id,
+      user.warungId ?? null,
+    );
   }
 
   @Roles(PeranPengguna.pemilik)
@@ -140,7 +180,11 @@ export class EvaluasiController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.evaluasiService.abaikanSaran(id, user.id);
+    return this.evaluasiService.abaikanSaran(
+      id,
+      user.id,
+      user.warungId ?? null,
+    );
   }
 
   @Roles(PeranPengguna.pemilik)
@@ -150,7 +194,11 @@ export class EvaluasiController {
   updateWarungSettings(
     @Body(new ZodValidationPipe(updateWarungEvalSettingsSchema))
     dto: UpdateWarungEvalSettingsDto,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.evaluasiService.updateWarungEvalSettings(dto);
+    return this.evaluasiService.updateWarungEvalSettings(
+      dto,
+      user.warungId ?? null,
+    );
   }
 }

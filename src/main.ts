@@ -19,6 +19,14 @@ async function bootstrap() {
   app.enableCors({
     origin: corsOrigins,
     credentials: true,
+    allowedHeaders: [
+      'Authorization',
+      'Content-Type',
+      'Last-Event-ID',
+      'Idempotency-Key',
+      'If-Match',
+    ],
+    exposedHeaders: ['ETag', 'X-Request-Id'],
   });
 
   app.useGlobalFilters(new HttpExceptionFilter());
@@ -61,6 +69,8 @@ async function bootstrap() {
     .addTag('Konten Menu', 'Draf teks promosi WhatsApp/Story dan validasi angka/klaim')
     .addTag('Approval Center', 'Human-in-the-loop (HITL) untuk menyetujui, menolak, atau merevisi aksi R2')
     .addTag('Audit', 'Log audit append-only berantai hash SHA-256')
+    .addTag('Evaluasi Harian', 'Evaluasi harian adaptif, SSE stream, dan saran penyesuaian (SRS-02)')
+    .addTag('Kuesioner', 'Sesi kuesioner dinamis dan konfirmasi pra-produksi')
     .addTag('Agent AI (Mastra)', 'Orkestrasi agen perencana menu, jejak tool call, ekstraksi nota, dan eksekutor R2')
     .build();
 

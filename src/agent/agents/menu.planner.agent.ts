@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { Agent, type MastraDBMessage, type ToolsInput } from '@mastra/core/agent';
+import type { MastraMemory } from '@mastra/core/memory';
 import {
   StreamErrorRetryProcessor,
   UnicodeNormalizer,
@@ -399,7 +400,10 @@ export function createRateLimitRetryProcessor(opts?: {
   });
 }
 
-export function createMenuPlannerAgent(tools: ToolsInput) {
+export function createMenuPlannerAgent(
+  tools: ToolsInput,
+  memory?: MastraMemory,
+) {
   const model = process.env.AGENT_MODEL || DEFAULT_AGENT_MODEL;
 
   return new Agent<
@@ -415,6 +419,7 @@ export function createMenuPlannerAgent(tools: ToolsInput) {
     instructions: MENU_PLANNER_INSTRUCTIONS,
     model,
     tools,
+    ...(memory ? { memory } : {}),
     inputProcessors: [
       new UnicodeNormalizer({
         stripControlChars: true,

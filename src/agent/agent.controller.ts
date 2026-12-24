@@ -2,14 +2,17 @@ import {
   Body,
   Controller,
   Get,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -195,9 +198,15 @@ export class AgentController {
     }),
   )
   @ApiOperation({
-    summary: 'Unggah foto atau dokumen nota (JPG/PNG/PDF max 10 MB) untuk ekstraksi multimodal menjadi draf impor stok',
+    summary: 'Unggah foto atau dokumen nota (JPG/PNG/PDF max 10 MB) untuk ekstraksi multimodal menjadi draf impor stok (sinkron atau async=true)',
   })
   @ApiConsumes('multipart/form-data')
+  @ApiQuery({
+    name: 'async',
+    required: false,
+    type: Boolean,
+    description: 'Jika true, kembalikan 202 diproses segera dan proses Vision OCR di latar belakang',
+  })
   @ApiBody({
     schema: {
       type: 'object',
@@ -208,15 +217,20 @@ export class AgentController {
         tglNota: { type: 'string', example: '2026-12-21' },
         supplierId: { type: 'string', format: 'uuid' },
         rawText: { type: 'string', description: 'Opsional fallback teks jika tanpa API key vision' },
+        async: { type: 'boolean', description: 'Proses ekstraksi di background dan kembalikan 202 diproses' },
       },
     },
   })
   @ApiIdempotencyHeader()
   @ApiResponse({
     status: 201,
-    description: 'Foto nota diekstrak dan disimpan sebagai draf impor_stok menunggu_konfirmasi',
+    description: 'Mode sinkron: foto nota diekstrak dan disimpan sebagai draf menunggu_konfirmasi',
   })
-  uploadNota(
+  @ApiResponse({
+    status: 202,
+    description: 'Mode async (async=true): file tersimpan dan impor_stok berstatus diproses untuk di-poll via GET /impor-stok/:id',
+  })
+  async uploadNota(
     @UploadedFile()
     file:
       | { buffer: Buffer; mimetype: string; originalname: string; size: number }
@@ -227,10 +241,23 @@ export class AgentController {
       tglNota?: string;
       supplierId?: string;
       rawText?: string;
+      async?: string | boolean;
     },
+    @Query('async') asyncQuery: string | undefined,
     @CurrentUser() user: AuthenticatedUser,
+    @Res({ passthrough: true }) res: Response,
   ) {
-    return this.agentService.extractNotaFromImage(file, body ?? {}, user);
+    const isAsync =
+      asyncQuery === 'true' || body?.async === true || body?.async === 'true';
+    const result = await this.agentService.extractNotaFromImage(
+      file,
+      { ...(body ?? {}), async: isAsync },
+      user,
+    );
+    if (isAsync) {
+      res.status(HttpStatus.ACCEPTED);
+    }
+    return result;
   }
 
   @Roles(PeranPengguna.pemilik)

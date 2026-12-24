@@ -4,11 +4,13 @@ export interface JwtPayload {
   sub: string;
   email: string;
   peran: PeranPengguna;
+  warungId?: string | null;
   type: 'access';
 }
 
 export interface AuthenticatedUser {
   id: string;
+  warungId?: string | null;
   nama: string;
   email: string;
   peran: PeranPengguna;

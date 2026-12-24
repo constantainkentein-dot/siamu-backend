@@ -259,7 +259,7 @@ export function createStockTools(deps: StockToolsDeps) {
   };
 }
 
-function parseNotaLines(rawText: string, defaultDate: string) {
+export function parseNotaLines(rawText: string, defaultDate: string) {
   const rows: Array<{
     namaBahan: string;
     qty: number;

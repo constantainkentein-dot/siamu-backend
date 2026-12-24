@@ -79,6 +79,7 @@ export class AuthService {
         },
         select: {
           id: true,
+          warungId: true,
           nama: true,
           email: true,
           peran: true,
@@ -99,6 +100,7 @@ export class AuthService {
       where: { email: dto.email },
       select: {
         id: true,
+        warungId: true,
         nama: true,
         email: true,
         passwordHash: true,
@@ -139,6 +141,7 @@ export class AuthService {
         pengguna: {
           select: {
             id: true,
+            warungId: true,
             nama: true,
             email: true,
             peran: true,
@@ -234,6 +237,7 @@ export class AuthService {
       where: { id: userId },
       select: {
         id: true,
+        warungId: true,
         nama: true,
         email: true,
         peran: true,
@@ -270,6 +274,7 @@ export class AuthService {
       },
       select: {
         id: true,
+        warungId: true,
         nama: true,
         email: true,
         peran: true,
@@ -306,6 +311,7 @@ export class AuthService {
         data: { aktif: dto.aktif },
         select: {
           id: true,
+          warungId: true,
           nama: true,
           email: true,
           peran: true,
@@ -357,6 +363,7 @@ export class AuthService {
       sub: user.id,
       email: user.email,
       peran: user.peran,
+      warungId: user.warungId ?? null,
       type: 'access',
     };
     return this.jwtService.signAsync(payload);
@@ -372,6 +379,7 @@ export class AuthService {
 
   private toAuthenticatedUser(user: {
     id: string;
+    warungId?: string | null;
     nama: string;
     email: string | null;
     peran: PeranPengguna;
@@ -383,6 +391,7 @@ export class AuthService {
     }
     return {
       id: user.id,
+      warungId: user.warungId ?? null,
       nama: user.nama,
       email: user.email,
       peran: user.peran,

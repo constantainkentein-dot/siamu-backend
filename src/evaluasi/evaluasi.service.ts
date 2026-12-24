@@ -1,5 +1,8 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { AgentMemoryService } from '../agent/memory/agent-memory.service.js';
+import { CostGuardService } from '../agent/policies/cost-guard.service.js';
+import { RunEventService } from '../agent/run-event.service.js';
 import { ApprovalService } from '../approval/approval.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
@@ -8,8 +11,10 @@ import {
   formatDateOnly,
   getJakartaDateString,
   parseDateOnly,
+  resolveTipeHari,
 } from '../common/utils/date.util.js';
 import { roundHalfUpDecimals } from '../common/utils/math.util.js';
+import type { BuktiAngka, RingkasanRun } from '../contracts/kontrak.js';
 import {
   JenisApproval,
   JenisSaranPenyesuaian,
@@ -23,30 +28,38 @@ import {
   StatusSaranPenyesuaian,
   StatusSesiPertanyaan,
   TipeHariEvaluasi,
+  TipeMutasiStok,
 } from '../generated/prisma/client.js';
 import { HppService } from '../hpp/hpp.service.js';
-import { JawabSesiDto, PertanyaanItem } from '../kuesioner/kuesioner.schemas.js';
+import {
+  buildDeterministicFallbackQuestions,
+  type CatalogHydrationContext,
+  type EvaluationGap,
+  sanitizeFreeTextAnswer,
+} from '../kuesioner/katalog-pertanyaan.js';
+import {
+  JawabSesiDto,
+  normalizeJawabanItems,
+  PertanyaanItem,
+} from '../kuesioner/kuesioner.schemas.js';
 import { KuesionerService } from '../kuesioner/kuesioner.service.js';
 import { PengaturanService } from '../pengaturan/pengaturan.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { DemoReplayProvider } from './demo/demo-replay.provider.js';
+import {
+  calculateNextPortions as calculateNextPortionsPure,
+  computeSellOutSpeed as computeSellOutSpeedPure,
+  evaluatePostPriceImpactPure,
+  evaluatePriceSignal as evaluatePriceSignalPure,
+} from './evaluator/evaluator.engine.js';
+import type { HistoryWindowRow } from './evaluator/evaluator.types.js';
+import { EvaluasiAgentService } from './evaluasi-agent.service.js';
 import {
   MulaiEvaluasiDto,
   UpdateWarungEvalSettingsDto,
 } from './evaluasi.schemas.js';
 
-export interface HistoryWindowRow {
-  tanggal: string;
-  porsiDisiapkan: number;
-  porsiTerjual: number;
-  porsiSisa: number;
-  sellThroughPersen: number;
-  kehabisan: boolean;
-  jamHabis: string | null;
-  kecepatanHabis: number | null;
-  pemintaTakTerlayani: number;
-  keluhanHarga: KeluhanHarga | null;
-  kendalaTambah: KendalaTambah | null;
-}
+export type { HistoryWindowRow };
 
 @Injectable()
 export class EvaluasiService {
@@ -57,6 +70,11 @@ export class EvaluasiService {
     private readonly hppService: HppService,
     private readonly approvalService: ApprovalService,
     @Optional() private readonly auditService?: AuditService,
+    @Optional() private readonly costGuard?: CostGuardService,
+    @Optional() private readonly runEventService?: RunEventService,
+    @Optional() private readonly evaluasiAgent?: EvaluasiAgentService,
+    @Optional() private readonly demoReplay?: DemoReplayProvider,
+    @Optional() private readonly agentMemory?: AgentMemoryService,
   ) {}
 
   async startEvaluation(
@@ -72,33 +90,89 @@ export class EvaluasiService {
       );
     }
 
-    const activeRun = await this.prisma.agentRun.findFirst({
-      where: { status: 'berjalan' },
-      select: { id: true },
-    });
-    if (activeRun) {
-      throw new DomainException(
-        'STATE_CONFLICT',
-        'RUN_AKTIF: masih ada run agen yang sedang berjalan',
-      );
-    }
-
-    const tanggalDate = parseDateOnly(dto.tanggal);
-    const tipeHari =
-      (dto.tipeHari as TipeHariEvaluasi | undefined) ??
-      this.inferDayType(tanggalDate);
-
-    // Get warung config
     const warung = actor.warungId
       ? await this.prisma.warung.findUnique({ where: { id: actor.warungId } })
       : await this.prisma.warung.findFirst({ where: { aktif: true } });
 
+    const effectiveWarungId = warung?.id ?? actor.warungId ?? null;
+
+    if (this.costGuard) {
+      await this.costGuard.assertWithinRateLimit(effectiveWarungId);
+    }
+
+    const activeRun = await this.prisma.agentRun.findFirst({
+      where: {
+        ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
+        status: { in: ['berjalan', 'BERJALAN', 'MENUNGGU_JAWABAN'] },
+      },
+      select: { id: true },
+    });
+    if (activeRun) {
+      throw new DomainException(
+        'RUN_AKTIF',
+        'Masih ada run agen yang sedang berjalan atau menunggu jawaban untuk warung ini',
+      );
+    }
+
+    const tanggalDate = parseDateOnly(dto.tanggal);
+    const holidayRow = this.prisma.hariLibur?.findUnique
+      ? await this.prisma.hariLibur.findUnique({
+          where: { tanggal: tanggalDate },
+          select: { tanggal: true },
+        })
+      : null;
+    const holidaySet = holidayRow ? new Set([dto.tanggal]) : undefined;
+    const tipeHari =
+      (dto.tipeHari as TipeHariEvaluasi | undefined) ??
+      (resolveTipeHari(dto.tanggal, holidaySet) as TipeHariEvaluasi);
+
     const jamBuka = warung?.jamBuka ?? '08:00';
     const jamTutup = warung?.jamTutup ?? '20:00';
+    const isDemo = this.demoReplay?.isDemoMode(dto.modeDemo) ?? false;
 
-    // Load planned daily menu or active menus
+    let agentRunId: string | null = null;
+    if (this.prisma.agentRun?.create) {
+      try {
+        const agentRun = await this.prisma.agentRun.create({
+          data: {
+            warungId: effectiveWarungId,
+            penggunaId: actor.id,
+            tujuan: 'EVALUASI_HARIAN',
+            pemicu: isDemo ? `demo:evaluasi:${dto.tanggal}` : `evaluasi:${dto.tanggal}`,
+            simulasi: isDemo,
+            status: 'BERJALAN',
+          },
+        });
+        agentRunId = agentRun.id;
+      } catch (err) {
+        const isUnique =
+          typeof err === 'object' &&
+          err !== null &&
+          'code' in err &&
+          (err as { code?: string }).code === 'P2002';
+        if (isUnique) {
+          throw new DomainException(
+            'RUN_AKTIF',
+            'Masih ada run agen yang sedang berjalan untuk warung ini',
+          );
+        }
+        throw err;
+      }
+    }
+
+    if (agentRunId && this.runEventService) {
+      await this.runEventService.emit(agentRunId, 'run.mulai', {
+        runId: agentRunId,
+        mulai: new Date().toISOString(),
+        simulasi: isDemo,
+      });
+    }
+
     const mh = await this.prisma.menuHarian.findFirst({
-      where: { tanggal: tanggalDate },
+      where: {
+        tanggal: tanggalDate,
+        ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
+      },
       include: { items: { include: { menu: true } } },
     });
 
@@ -110,7 +184,10 @@ export class EvaluasiService {
           }))
         : (
             await this.prisma.menu.findMany({
-              where: { aktif: true },
+              where: {
+                aktif: true,
+                ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
+              },
               orderBy: { nama: 'asc' },
               take: 5,
             })
@@ -122,25 +199,39 @@ export class EvaluasiService {
     const evaluasi = await this.prisma.evaluasiHarian.upsert({
       where: {
         warungId_tanggal: {
-          warungId: warung?.id ?? actor.warungId ?? randomUUID(),
+          warungId: effectiveWarungId ?? randomUUID(),
           tanggal: tanggalDate,
         },
       },
       create: {
-        warungId: warung?.id ?? null,
+        warungId: effectiveWarungId,
         tanggal: tanggalDate,
         tipeHari,
         status: StatusEvaluasi.BERJALAN,
         pemicu: dto.pemicu,
+        runId: agentRunId,
+        ronde: 0,
+        simulasi: isDemo,
       },
       update: {
         tipeHari,
         status: StatusEvaluasi.BERJALAN,
         pemicu: dto.pemicu,
+        runId: agentRunId,
+        ronde: 0,
+        simulasi: isDemo,
+        versi: { increment: 1 },
       },
     });
 
-    // Seed initial EvaluasiItem rows if missing
+    // FR-DAT-02: check recorded sales mutations linked to this daily menu if present
+    const hasRecordedSales =
+      mh && this.prisma.mutasiStok?.count
+        ? (await this.prisma.mutasiStok.count({
+            where: { menuHarianId: mh.id, tipe: TipeMutasiStok.pakai },
+          })) > 0
+        : false;
+
     for (const plan of menuPlans) {
       await this.prisma.evaluasiItem.upsert({
         where: {
@@ -162,106 +253,81 @@ export class EvaluasiService {
       });
     }
 
-    // Build questionnaire for data gaps (FR-PTN-07)
-    const items = await this.prisma.evaluasiItem.findMany({
-      where: { evaluasiId: evaluasi.id },
-      include: { menu: true },
-      orderBy: { menu: { nama: 'asc' } },
+    const t0 = Date.now();
+    const { gaps, ctx } = await this.cariCelahData(evaluasi.id, {
+      jamBuka,
+      jamTutup,
+      ronde: 1,
+      hasRecordedSales,
     });
 
-    const questions: PertanyaanItem[] = [];
-    for (const item of items) {
-      if (questions.length >= 5) break;
-      if (item.porsiTerjual === 0 && item.porsiSisa === item.porsiDisiapkan) {
-        questions.push({
-          id: `q-sisa-${item.menuId.slice(0, 8)}`,
-          kode: 'PORSI_SISA',
-          tipe: 'ANGKA',
-          teks: `Berapa porsi sisa ${item.menu.nama} (${dto.tanggal})?`,
-          alasan: 'Menghitung porsi terjual dari porsi disiapkan.',
-          wajib: true,
-          peran: 'SEMUA',
-          resepId: item.menuId,
-          angka: { min: 0, maks: item.porsiDisiapkan, langkah: 1, satuan: 'porsi' },
-          bawaan: 0,
-        });
-      }
-      if (questions.length >= 5) break;
-      if (item.pemintaTakTerlayani === 0) {
-        questions.push({
-          id: `q-peminta-${item.menuId.slice(0, 8)}`,
-          kode: 'PEMINTA_TAK_TERLAYANI',
-          tipe: 'ANGKA',
-          teks: `Perkiraan berapa orang mencari ${item.menu.nama} tapi kehabisan?`,
-          alasan: 'Permintaan saat kehabisan tidak terlihat dari catatan penjualan.',
-          wajib: false,
-          peran: 'SEMUA',
-          resepId: item.menuId,
-          angka: { min: 0, maks: 100, langkah: 1, satuan: 'orang' },
-          bawaan: 0,
-        });
-      }
-      if (questions.length >= 5) break;
-      if (!item.jamHabis) {
-        questions.push({
-          id: `q-jam-${item.menuId.slice(0, 8)}`,
-          kode: 'JAM_HABIS',
-          tipe: 'WAKTU',
-          teks: `Jika habis, ${item.menu.nama} habis jam berapa?`,
-          alasan: 'Menilai kecepatan habis untuk peluang penyesuaian harga.',
-          wajib: false,
-          peran: 'SEMUA',
-          resepId: item.menuId,
-          waktu: { min: jamBuka, maks: jamTutup },
-        });
-      }
-      if (questions.length >= 5) break;
-      if (!item.kendalaTambah) {
-        questions.push({
-          id: `q-kendala-${item.menuId.slice(0, 8)}`,
-          kode: 'KENDALA_TAMBAH',
-          tipe: 'PILIHAN_TUNGGAL',
-          teks: `Apakah porsi ${item.menu.nama} bisa ditambah?`,
-          alasan: 'Menentukan saran tambah porsi atau penyesuaian harga.',
-          wajib: false,
-          peran: 'PEMILIK',
-          resepId: item.menuId,
-          opsi: [
-            { nilai: 'BISA_TAMBAH', label: 'Bisa ditambah' },
-            { nilai: 'TERBATAS_BAHAN', label: 'Terbatas bahan' },
-            { nilai: 'TERBATAS_KAPASITAS', label: 'Terbatas kompor/tenaga' },
-            { nilai: 'TIDAK_TAHU', label: 'Tidak tahu' },
-          ],
-        });
-      }
-      if (questions.length >= 5) break;
-      if (!item.keluhanHarga) {
-        questions.push({
-          id: `q-keluhan-${item.menuId.slice(0, 8)}`,
-          kode: 'KELUHAN_HARGA',
-          tipe: 'PILIHAN_TUNGGAL',
-          teks: `Ada keluhan harga mahal untuk ${item.menu.nama}?`,
-          alasan: 'Kenaikan harga tidak disarankan bila banyak keberatan.',
-          wajib: false,
-          peran: 'PEMILIK',
-          resepId: item.menuId,
-          opsi: [
-            { nilai: 'TIDAK_ADA', label: 'Tidak ada' },
-            { nilai: 'SEDIKIT', label: 'Sedikit' },
-            { nilai: 'BANYAK', label: 'Banyak' },
-            { nilai: 'TIDAK_TAHU', label: 'Tidak tahu' },
-          ],
-        });
-      }
+    if (agentRunId && this.evaluasiAgent) {
+      await this.evaluasiAgent.logToolExecution({
+        runId: agentRunId,
+        namaTool: 'cari_celah_data',
+        urutan: 1,
+        risiko: 'R0',
+        label: 'Memeriksa celah data penjualan & operasional harian',
+        input: { evaluasiId: evaluasi.id, ronde: 1 },
+        output: { jumlahCelah: gaps.length, kode: gaps.map((g) => g.kode) },
+        status: 'sukses',
+        durasiMs: Date.now() - t0,
+        hasilRingkas: `Ditemukan ${gaps.length} celah data`,
+      });
     }
 
+    const r1Gaps = gaps.filter((g) => g.rondeDisarankan === 1);
+    const chosenGaps = r1Gaps.length > 0 ? gaps : gaps;
+
     let sesiId: string | null = null;
-    if (questions.length > 0) {
-      const validated = this.kuesionerService.validateQuestions(questions);
+    if (chosenGaps.length > 0) {
+      const tQ = Date.now();
+      let proposedQuestions: PertanyaanItem[];
+
+      if (this.evaluasiAgent) {
+        const res = await this.evaluasiAgent.proposeQuestionnaire({
+          runId: agentRunId,
+          warungId: effectiveWarungId,
+          evaluasiId: evaluasi.id,
+          tanggal: dto.tanggal,
+          ronde: 1,
+          gaps: chosenGaps,
+          ctx,
+          modeDemo: dto.modeDemo,
+        });
+        proposedQuestions = res.questions as unknown as PertanyaanItem[];
+        await this.evaluasiAgent.logToolExecution({
+          runId: agentRunId,
+          namaTool: 'tanya_pemilik',
+          urutan: 2,
+          risiko: 'R1',
+          label: 'Menyusun kuesioner adaptif Ronde 1',
+          input: { ronde: 1, jumlahCelah: chosenGaps.length },
+          output: {
+            jumlahPertanyaan: proposedQuestions.length,
+            usedFallback: res.usedFallback,
+            simulasi: res.simulasi,
+          },
+          status: 'sukses',
+          durasiMs: Date.now() - tQ,
+          hasilRingkas: `${proposedQuestions.length} pertanyaan siap dijawab`,
+        });
+      } else {
+        proposedQuestions = buildDeterministicFallbackQuestions(chosenGaps, {
+          ...ctx,
+          tanggal: dto.tanggal,
+          maxQuestions: 5,
+        }) as unknown as PertanyaanItem[];
+      }
+
+      const validated =
+        this.kuesionerService.validateQuestions(proposedQuestions);
       const sesi = await this.prisma.sesiPertanyaan.create({
         data: {
           evaluasiId: evaluasi.id,
+          runId: agentRunId,
           ronde: 1,
+          maksRonde: 2,
           status: StatusSesiPertanyaan.DIAJUKAN,
           pertanyaanJson: validated as unknown as Prisma.InputJsonValue,
           drafJson: {} as Prisma.InputJsonValue,
@@ -269,24 +335,104 @@ export class EvaluasiService {
         },
       });
       sesiId = sesi.id;
+
       await this.prisma.evaluasiHarian.update({
         where: { id: evaluasi.id },
-        data: { status: StatusEvaluasi.MENUNGGU_JAWABAN },
+        data: {
+          status: StatusEvaluasi.MENUNGGU_JAWABAN,
+          ronde: 1,
+          versi: { increment: 1 },
+        },
       });
+
+      if (agentRunId && this.prisma.agentRun?.update) {
+        await this.prisma.agentRun.update({
+          where: { id: agentRunId },
+          data: { status: 'MENUNGGU_JAWABAN' },
+        });
+      }
+
+      if (agentRunId && this.runEventService) {
+        await this.runEventService.emit(agentRunId, 'pertanyaan.diajukan', {
+          sesiId: sesi.id,
+          ronde: 1,
+          maksRonde: 2,
+          jumlah: validated.length,
+        });
+        await this.runEventService.emit(agentRunId, 'run.akhir', {
+          status: 'MENUNGGU_JAWABAN',
+          simulasi: isDemo,
+        });
+      }
     } else {
-      await this.computeSuggestionsForEvaluation(evaluasi.id);
+      await this.computeSuggestionsForEvaluation(evaluasi.id, {
+        runId: agentRunId,
+        modeDemo: dto.modeDemo,
+      });
     }
 
     return {
       evaluasiId: evaluasi.id,
+      runId: agentRunId,
       sesiAktifId: sesiId,
       status: sesiId ? StatusEvaluasi.MENUNGGU_JAWABAN : StatusEvaluasi.SELESAI,
+      simulasi: isDemo,
     };
   }
 
-  listEvaluations(limit = 14) {
+  async getActiveEvaluation(actor: {
+    id: string;
+    role: PeranPengguna;
+    warungId?: string | null;
+  }) {
+    const active = await this.prisma.evaluasiHarian.findFirst({
+      where: {
+        ...(actor.warungId ? { warungId: actor.warungId } : {}),
+        status: {
+          in: [StatusEvaluasi.BERJALAN, StatusEvaluasi.MENUNGGU_JAWABAN],
+        },
+      },
+      orderBy: { dibuatPada: 'desc' },
+      include: {
+        items: { include: { menu: true } },
+        saran: { include: { menu: true } },
+        sesi: { orderBy: { ronde: 'desc' }, take: 1 },
+      },
+    });
+
+    if (!active) {
+      return {
+        evaluasi: null,
+        sesiAktif: null,
+        waktuServer: new Date().toISOString(),
+      };
+    }
+
+    const latestSesi = active.sesi[0] ?? null;
+    let sesiAktif: unknown = null;
+    if (latestSesi && latestSesi.status === StatusSesiPertanyaan.DIAJUKAN) {
+      try {
+        sesiAktif = await this.kuesionerService.getSession(
+          latestSesi.id,
+          actor.role,
+          actor.warungId,
+        );
+      } catch {
+        sesiAktif = null;
+      }
+    }
+
+    return {
+      evaluasi: active,
+      sesiAktif,
+      waktuServer: new Date().toISOString(),
+    };
+  }
+
+  listEvaluations(limit = 14, warungId?: string | null) {
     return this.prisma.evaluasiHarian.findMany({
       take: Math.min(limit, 60),
+      where: warungId ? { warungId } : undefined,
       orderBy: { tanggal: 'desc' },
       include: {
         items: { include: { menu: true } },
@@ -296,7 +442,7 @@ export class EvaluasiService {
     });
   }
 
-  async getEvaluation(id: string) {
+  async getEvaluation(id: string, warungId?: string | null) {
     const ev = await this.prisma.evaluasiHarian.findUnique({
       where: { id },
       include: {
@@ -308,13 +454,19 @@ export class EvaluasiService {
     if (!ev) {
       throw new DomainException('NOT_FOUND', 'Evaluasi tidak ditemukan');
     }
+    if (warungId && ev.warungId && ev.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Akses ditolak: evaluasi bukan milik warung Anda',
+      );
+    }
     return ev;
   }
 
   async answerEvaluationSession(
     sesiId: string,
     dto: JawabSesiDto,
-    actor: { id: string; role: PeranPengguna },
+    actor: { id: string; role: PeranPengguna; warungId?: string | null },
   ) {
     const sesi = await this.prisma.sesiPertanyaan.findUnique({
       where: { id: sesiId },
@@ -329,10 +481,23 @@ export class EvaluasiService {
       sesi.status === StatusSesiPertanyaan.KEDALUWARSA ||
       sesi.kedaluwarsaPada <= new Date()
     ) {
-      throw new DomainException('STATE_CONFLICT', 'SESI_KEDALUWARSA');
+      throw new DomainException(
+        'SESI_KEDALUWARSA',
+        'Sesi pertanyaan evaluasi sudah kedaluwarsa',
+      );
     }
     if (sesi.status !== StatusSesiPertanyaan.DIAJUKAN) {
       throw new DomainException('STATE_CONFLICT', `Sesi sudah ${sesi.status}`);
+    }
+    if (
+      dto.versi !== undefined &&
+      sesi.versi !== undefined &&
+      sesi.versi !== dto.versi
+    ) {
+      throw new DomainException(
+        'VERSION_CONFLICT',
+        'Versi sesi kuesioner tidak cocok',
+      );
     }
 
     const evaluasi = await this.prisma.evaluasiHarian.findUnique({
@@ -342,17 +507,28 @@ export class EvaluasiService {
     if (!evaluasi) {
       throw new DomainException('NOT_FOUND', 'Evaluasi tidak ditemukan');
     }
+    if (
+      actor.warungId &&
+      evaluasi.warungId &&
+      evaluasi.warungId !== actor.warungId
+    ) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Akses ditolak: sesi evaluasi bukan milik warung Anda',
+      );
+    }
 
     const jamBuka = evaluasi.warung?.jamBuka ?? '08:00';
     const jamTutup = evaluasi.warung?.jamTutup ?? '20:00';
     const questions = sesi.pertanyaanJson as unknown as PertanyaanItem[];
     const qMap = new Map(questions.map((q) => [q.id, q]));
+    const normalized = normalizeJawabanItems(dto.jawaban);
 
-    for (const ans of dto.jawaban) {
+    for (const ans of normalized) {
       const q = qMap.get(ans.pertanyaanId);
       if (!q) {
         throw new DomainException(
-          'VALIDATION_FAILED',
+          'JAWABAN_TIDAK_VALID',
           `Pertanyaan '${ans.pertanyaanId}' tidak ada di sesi ini`,
         );
       }
@@ -362,11 +538,26 @@ export class EvaluasiService {
           'Staf tidak boleh menjawab pertanyaan PEMILIK',
         );
       }
+      if (ans.status === 'DIJAWAB') {
+        this.kuesionerService.validateAnswerValue(q, ans.nilai);
+      }
     }
 
+    const catatanKonteks: string[] = [];
+
     await this.prisma.$transaction(async (tx) => {
-      for (const ans of dto.jawaban) {
+      for (const ans of normalized) {
         const q = qMap.get(ans.pertanyaanId)!;
+        const cleanNilai =
+          ans.status === 'DIJAWAB'
+            ? this.kuesionerService.validateAnswerValue(q, ans.nilai)
+            : null;
+
+        if (q.kode === 'CATATAN' && typeof cleanNilai === 'string') {
+          const sanitized = sanitizeFreeTextAnswer(cleanNilai);
+          catatanKonteks.push(sanitized.cleanText);
+        }
+
         await tx.jawabanPertanyaan.upsert({
           where: {
             sesiId_pertanyaanId: {
@@ -378,22 +569,27 @@ export class EvaluasiService {
             sesiId: sesi.id,
             pertanyaanId: ans.pertanyaanId,
             kode: q.kode as KodePertanyaan,
+            status: ans.status,
             nilaiJson:
-              ans.nilai === null
+              cleanNilai === null
                 ? Prisma.JsonNull
-                : (ans.nilai as Prisma.InputJsonValue),
+                : (cleanNilai as Prisma.InputJsonValue),
             dijawabOleh: actor.id,
           },
           update: {
+            status: ans.status,
             nilaiJson:
-              ans.nilai === null
+              cleanNilai === null
                 ? Prisma.JsonNull
-                : (ans.nilai as Prisma.InputJsonValue),
+                : (cleanNilai as Prisma.InputJsonValue),
             dijawabOleh: actor.id,
           },
         });
 
-        if (ans.nilai === null || !q.resepId) continue;
+        // TIDAK_TAHU & LEWATI do not overwrite operational signals
+        if (ans.status !== 'DIJAWAB' || cleanNilai === null || !q.resepId) {
+          continue;
+        }
 
         const item = await tx.evaluasiItem.findUnique({
           where: {
@@ -405,8 +601,11 @@ export class EvaluasiService {
         });
         if (!item) continue;
 
-        if (q.kode === 'PORSI_SISA' && typeof ans.nilai === 'number') {
-          const sisa = Math.max(0, Math.min(item.porsiDisiapkan, Math.round(ans.nilai)));
+        if (q.kode === 'PORSI_SISA' && typeof cleanNilai === 'number') {
+          const sisa = Math.max(
+            0,
+            Math.min(item.porsiDisiapkan, Math.round(cleanNilai)),
+          );
           const terjual = item.porsiDisiapkan - sisa;
           const sellThrough =
             item.porsiDisiapkan > 0
@@ -421,51 +620,57 @@ export class EvaluasiService {
               kehabisan: sisa === 0 ? true : item.kehabisan,
             },
           });
-        } else if (q.kode === 'KEHABISAN' && typeof ans.nilai === 'boolean') {
+        } else if (q.kode === 'KEHABISAN' && typeof cleanNilai === 'boolean') {
           await tx.evaluasiItem.update({
             where: { id: item.id },
-            data: { kehabisan: ans.nilai },
+            data: { kehabisan: cleanNilai },
           });
-        } else if (q.kode === 'JAM_HABIS' && typeof ans.nilai === 'string') {
-          const f = this.computeSellOutSpeed(ans.nilai, jamBuka, jamTutup);
+        } else if (q.kode === 'JAM_HABIS' && typeof cleanNilai === 'string') {
+          const f = computeSellOutSpeedPure(cleanNilai, jamBuka, jamTutup);
           await tx.evaluasiItem.update({
             where: { id: item.id },
             data: {
-              jamHabis: ans.nilai,
+              jamHabis: cleanNilai,
               kecepatanHabis: f,
               kehabisan: true,
             },
           });
         } else if (
           q.kode === 'PEMINTA_TAK_TERLAYANI' &&
-          typeof ans.nilai === 'number'
+          typeof cleanNilai === 'number'
         ) {
           await tx.evaluasiItem.update({
             where: { id: item.id },
-            data: { pemintaTakTerlayani: Math.max(0, Math.round(ans.nilai)) },
+            data: { pemintaTakTerlayani: Math.max(0, Math.round(cleanNilai)) },
           });
         } else if (
           q.kode === 'KELUHAN_HARGA' &&
-          typeof ans.nilai === 'string'
+          typeof cleanNilai === 'string'
         ) {
           await tx.evaluasiItem.update({
             where: { id: item.id },
-            data: { keluhanHarga: ans.nilai as KeluhanHarga },
+            data: { keluhanHarga: cleanNilai as KeluhanHarga },
           });
         } else if (
           q.kode === 'KENDALA_TAMBAH' &&
-          typeof ans.nilai === 'string'
+          typeof cleanNilai === 'string'
         ) {
           await tx.evaluasiItem.update({
             where: { id: item.id },
-            data: { kendalaTambah: ans.nilai as KendalaTambah },
+            data: { kendalaTambah: cleanNilai as KendalaTambah },
           });
         }
       }
 
+      const allSkipped = normalized.every((n) => n.status === 'LEWATI');
       await tx.sesiPertanyaan.update({
         where: { id: sesi.id },
-        data: { status: StatusSesiPertanyaan.DIJAWAB },
+        data: {
+          status: allSkipped
+            ? StatusSesiPertanyaan.DILEWATI
+            : StatusSesiPertanyaan.DIJAWAB,
+          versi: { increment: 1 },
+        },
       });
 
       if (this.auditService) {
@@ -474,24 +679,283 @@ export class EvaluasiService {
             warungId: evaluasi.warungId,
             actorType: 'user',
             actorId: actor.id,
+            runId: evaluasi.runId,
             aksi: 'evaluasi.kuesioner_dijawab',
             entitas: 'sesi_pertanyaan',
             entitasId: sesi.id,
-            detail: { count: dto.jawaban.length },
+            detail: {
+              ronde: sesi.ronde,
+              dijawabCount: normalized.filter((n) => n.status === 'DIJAWAB').length,
+              tidakTahuCount: normalized.filter((n) => n.status === 'TIDAK_TAHU').length,
+              lewatiCount: normalized.filter((n) => n.status === 'LEWATI').length,
+            },
           },
           tx,
         );
       }
     });
 
-    await this.computeSuggestionsForEvaluation(evaluasi.id);
-    return this.getEvaluation(evaluasi.id);
+    const maksRonde = sesi.maksRonde ?? 2;
+    const activeRunId = evaluasi.runId ?? sesi.runId ?? null;
+
+    // Multi-round follow-up check (SRS-02 FR-PTN-05 / FR-PTN-07)
+    if (sesi.ronde < maksRonde) {
+      const answeredCodesByMenu = new Map<string, Set<string>>();
+      for (const ans of normalized) {
+        const q = qMap.get(ans.pertanyaanId);
+        if (!q || !q.resepId) continue;
+        const set = answeredCodesByMenu.get(q.resepId) ?? new Set<string>();
+        set.add(q.kode);
+        answeredCodesByMenu.set(q.resepId, set);
+      }
+
+      const { gaps: r2Gaps, ctx } = await this.cariCelahData(evaluasi.id, {
+        jamBuka,
+        jamTutup,
+        ronde: 2,
+        answeredCodesByMenu,
+      });
+
+      if (r2Gaps.length > 0) {
+        const tanggalStr = formatDateOnly(evaluasi.tanggal);
+        const proposed = this.evaluasiAgent
+          ? (
+              await this.evaluasiAgent.proposeQuestionnaire({
+                runId: activeRunId,
+                warungId: evaluasi.warungId,
+                evaluasiId: evaluasi.id,
+                tanggal: tanggalStr,
+                ronde: 2,
+                gaps: r2Gaps,
+                ctx,
+                catatanKonteks,
+                modeDemo: evaluasi.simulasi,
+              })
+            ).questions
+          : buildDeterministicFallbackQuestions(r2Gaps, {
+              ...ctx,
+              tanggal: tanggalStr,
+              maxQuestions: 5,
+            });
+
+        if (proposed.length > 0) {
+          const validated = this.kuesionerService.validateQuestions(
+            proposed as unknown as PertanyaanItem[],
+          );
+          const nextSesi = await this.prisma.sesiPertanyaan.create({
+            data: {
+              evaluasiId: evaluasi.id,
+              runId: activeRunId,
+              ronde: sesi.ronde + 1,
+              maksRonde,
+              status: StatusSesiPertanyaan.DIAJUKAN,
+              pertanyaanJson: validated as unknown as Prisma.InputJsonValue,
+              drafJson: {} as Prisma.InputJsonValue,
+              kedaluwarsaPada: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            },
+          });
+
+          await this.prisma.evaluasiHarian.update({
+            where: { id: evaluasi.id },
+            data: {
+              ronde: sesi.ronde + 1,
+              status: StatusEvaluasi.MENUNGGU_JAWABAN,
+              versi: { increment: 1 },
+            },
+          });
+
+          if (activeRunId && this.runEventService) {
+            await this.runEventService.emit(activeRunId, 'pertanyaan.diajukan', {
+              sesiId: nextSesi.id,
+              ronde: nextSesi.ronde,
+              maksRonde,
+              jumlah: validated.length,
+            });
+            await this.runEventService.emit(activeRunId, 'run.akhir', {
+              status: 'MENUNGGU_JAWABAN',
+              simulasi: evaluasi.simulasi ?? false,
+            });
+          }
+
+          return this.getEvaluation(evaluasi.id, actor.warungId);
+        }
+      }
+    }
+
+    if (activeRunId && this.prisma.agentRun?.update) {
+      await this.prisma.agentRun.update({
+        where: { id: activeRunId },
+        data: { status: 'BERJALAN' },
+      });
+    }
+
+    await this.computeSuggestionsForEvaluation(evaluasi.id, {
+      runId: activeRunId,
+      modeDemo: evaluasi.simulasi,
+      catatanKonteks,
+    });
+    return this.getEvaluation(evaluasi.id, actor.warungId);
+  }
+
+  /**
+   * R0 Cari celah data (FR-PTN-07)
+   */
+  async cariCelahData(
+    evaluasiId: string,
+    opts: {
+      jamBuka: string;
+      jamTutup: string;
+      ronde: 1 | 2;
+      hasRecordedSales?: boolean;
+      answeredCodesByMenu?: Map<string, Set<string>>;
+    },
+  ): Promise<{ gaps: EvaluationGap[]; ctx: CatalogHydrationContext }> {
+    const items = await this.prisma.evaluasiItem.findMany({
+      where: { evaluasiId },
+      include: { menu: true },
+      orderBy: { menu: { nama: 'asc' } },
+    });
+
+    const itemsByMenuId = new Map<
+      string,
+      { menuId: string; namaMenu: string; porsiDisiapkan: number }
+    >();
+    const gaps: EvaluationGap[] = [];
+
+    for (const item of items) {
+      itemsByMenuId.set(item.menuId, {
+        menuId: item.menuId,
+        namaMenu: item.menu.nama,
+        porsiDisiapkan: item.porsiDisiapkan,
+      });
+
+      const alreadyAsked = opts.answeredCodesByMenu?.get(item.menuId);
+
+      if (opts.ronde === 1) {
+        if (
+          !opts.hasRecordedSales &&
+          item.porsiTerjual === 0 &&
+          item.porsiSisa === item.porsiDisiapkan &&
+          !alreadyAsked?.has('PORSI_SISA')
+        ) {
+          gaps.push({
+            kode: 'PORSI_SISA',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 1,
+          });
+        }
+        if (item.pemintaTakTerlayani === 0 && !alreadyAsked?.has('PEMINTA_TAK_TERLAYANI')) {
+          gaps.push({
+            kode: 'PEMINTA_TAK_TERLAYANI',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 1,
+          });
+        }
+        if (!item.jamHabis && !alreadyAsked?.has('JAM_HABIS')) {
+          gaps.push({
+            kode: 'JAM_HABIS',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 1,
+          });
+        }
+        if (!item.kendalaTambah && !alreadyAsked?.has('KENDALA_TAMBAH')) {
+          gaps.push({
+            kode: 'KENDALA_TAMBAH',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 1,
+          });
+        }
+        if (!item.keluhanHarga && !alreadyAsked?.has('KELUHAN_HARGA')) {
+          gaps.push({
+            kode: 'KELUHAN_HARGA',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 1,
+          });
+        }
+      } else if (item.kehabisan) {
+        if (!item.jamHabis && !alreadyAsked?.has('JAM_HABIS')) {
+          gaps.push({
+            kode: 'JAM_HABIS',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 2,
+          });
+        }
+        if (item.pemintaTakTerlayani === 0 && !alreadyAsked?.has('PEMINTA_TAK_TERLAYANI')) {
+          gaps.push({
+            kode: 'PEMINTA_TAK_TERLAYANI',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 2,
+          });
+        }
+        if (!item.kendalaTambah && !alreadyAsked?.has('KENDALA_TAMBAH')) {
+          gaps.push({
+            kode: 'KENDALA_TAMBAH',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 2,
+          });
+        }
+        if (!item.keluhanHarga && !alreadyAsked?.has('KELUHAN_HARGA')) {
+          gaps.push({
+            kode: 'KELUHAN_HARGA',
+            resepId: item.menuId,
+            namaMenu: item.menu.nama,
+            porsiDisiapkan: item.porsiDisiapkan,
+            rondeDisarankan: 2,
+          });
+        }
+      }
+    }
+
+    if (opts.ronde === 1) {
+      const sisaGaps = gaps.filter((g) => g.kode === 'PORSI_SISA');
+      const followGaps = gaps.filter((g) => g.kode !== 'PORSI_SISA');
+      return {
+        gaps: [...sisaGaps, ...followGaps],
+        ctx: {
+          jamBuka: opts.jamBuka,
+          jamTutup: opts.jamTutup,
+          itemsByMenuId,
+        },
+      };
+    }
+
+    return {
+      gaps,
+      ctx: {
+        jamBuka: opts.jamBuka,
+        jamTutup: opts.jamTutup,
+        itemsByMenuId,
+      },
+    };
   }
 
   /**
    * Deterministic BE-01..BE-08 calculation across the 3..5 same-day-type window.
    */
-  async computeSuggestionsForEvaluation(evaluasiId: string) {
+  async computeSuggestionsForEvaluation(
+    evaluasiId: string,
+    opts?: {
+      runId?: string | null;
+      modeDemo?: boolean;
+      catatanKonteks?: string[];
+    },
+  ) {
     const ev = await this.prisma.evaluasiHarian.findUnique({
       where: { id: evaluasiId },
       include: {
@@ -501,20 +965,34 @@ export class EvaluasiService {
     });
     if (!ev) return;
 
+    const runId = opts?.runId ?? ev.runId ?? null;
     const langkahPorsi = ev.warung?.langkahPorsi ?? 1;
     const bufferPersen = ev.warung?.bufferPersen ?? 10;
     const stepHargaRp = await this.pengaturan.get('step_harga_rp');
+    const tanggalStr = formatDateOnly(ev.tanggal);
 
-    let anyDataKurang = false;
+    let dataKurangCount = 0;
+    let saranKuantitasCount = 0;
+    let saranHargaCount = 0;
+    let stepSeq = 3;
+    const trackedNumbers: number[] = [];
+    const createdSaranEvents: Array<{
+      saranId: string;
+      jenis: 'KUANTITAS' | 'HARGA';
+      approvalId?: string;
+    }> = [];
+
     await this.prisma.saranPenyesuaian.deleteMany({
       where: { evaluasiId: ev.id, status: StatusSaranPenyesuaian.DRAF },
     });
 
     for (const item of ev.items) {
+      const tStart = Date.now();
       const historyRows = await this.prisma.evaluasiItem.findMany({
         where: {
           menuId: item.menuId,
           evaluasi: {
+            ...(ev.warungId ? { warungId: ev.warungId } : {}),
             tipeHari: ev.tipeHari,
             tanggal: { lte: ev.tanggal },
           },
@@ -525,7 +1003,7 @@ export class EvaluasiService {
       });
 
       if (historyRows.length < 3) {
-        anyDataKurang = true;
+        dataKurangCount += 1;
         continue;
       }
 
@@ -537,13 +1015,13 @@ export class EvaluasiService {
         sellThroughPersen: Number(h.sellThroughPersen),
         kehabisan: h.kehabisan,
         jamHabis: h.jamHabis,
-        kecepatanHabis: h.kecepatanHabis !== null ? Number(h.kecepatanHabis) : null,
+        kecepatanHabis:
+          h.kecepatanHabis !== null ? Number(h.kecepatanHabis) : null,
         pemintaTakTerlayani: h.pemintaTakTerlayani,
-        keluhanHarga: h.keluhanHarga,
-        kendalaTambah: h.kendalaTambah,
+        keluhanHarga: h.keluhanHarga as HistoryWindowRow['keluhanHarga'],
+        kendalaTambah: h.kendalaTambah as HistoryWindowRow['kendalaTambah'],
       }));
 
-      // Previous suggestion for oscillation damping (FR-KTS-05)
       const prevSaran = await this.prisma.saranPenyesuaian.findFirst({
         where: {
           menuId: item.menuId,
@@ -553,7 +1031,8 @@ export class EvaluasiService {
         orderBy: { dibuatPada: 'desc' },
       });
 
-      const qtyResult = this.calculateNextPortions(window, {
+      const qtyStep = stepSeq++;
+      const qtyResult = calculateNextPortionsPure(window, {
         langkahPorsi,
         bufferPersen,
         kapasitasPorsi: item.menu.kapasitasPorsi,
@@ -563,10 +1042,39 @@ export class EvaluasiService {
               nilaiBaru: Number(prevSaran.nilaiBaru),
             }
           : null,
+        langkahMulai: qtyStep,
       });
 
-      if (qtyResult.porsiBerikut !== item.porsiDisiapkan) {
-        await this.prisma.saranPenyesuaian.create({
+      trackedNumbers.push(
+        item.porsiDisiapkan,
+        qtyResult.avgQ,
+        qtyResult.avgSellThrough,
+      );
+      if (qtyResult.porsiBerikut !== null) {
+        trackedNumbers.push(qtyResult.porsiBerikut);
+      }
+
+      if (runId && this.evaluasiAgent) {
+        await this.evaluasiAgent.logToolExecution({
+          runId,
+          namaTool: 'hitung_porsi_berikut',
+          urutan: qtyStep,
+          risiko: 'R0',
+          label: `Menghitung porsi berikut ${item.menu.nama} (BE-04)`,
+          input: { menuId: item.menuId, hariSejenis: window.length },
+          output: qtyResult,
+          status: 'sukses',
+          durasiMs: Date.now() - tStart,
+          hasilRingkas: `Target ${qtyResult.porsiBerikut} porsi`,
+        });
+      }
+
+      if (
+        qtyResult.status === 'OK' &&
+        qtyResult.porsiBerikut !== null &&
+        qtyResult.porsiBerikut !== item.porsiDisiapkan
+      ) {
+        const createdQty = await this.prisma.saranPenyesuaian.create({
           data: {
             evaluasiId: ev.id,
             menuId: item.menuId,
@@ -579,9 +1087,14 @@ export class EvaluasiService {
             status: StatusSaranPenyesuaian.DRAF,
           },
         });
+        saranKuantitasCount += 1;
+        createdSaranEvents.push({
+          saranId: createdQty.id,
+          jenis: 'KUANTITAS',
+        });
       }
 
-      // Price signal BE-06..07
+      // Price signal BE-06..08
       const fourteenDaysAgo = new Date(
         ev.tanggal.getTime() - 14 * 24 * 60 * 60 * 1000,
       );
@@ -609,36 +1122,66 @@ export class EvaluasiService {
       ]);
 
       let hppComplete = true;
+      let hppPerPorsi: number | null = null;
       try {
-        await this.hppService.hitung({
+        const [hppRes] = await this.hppService.hitung({
           menuIds: [item.menuId],
           persistSnapshot: false,
         });
+        if (hppRes) {
+          hppPerPorsi = hppRes.hpp;
+        }
       } catch {
         hppComplete = false;
       }
 
-      const priceSignal = this.evaluatePriceSignal(window, {
-        hargaLama: Number(item.menu.hargaJual),
+      const hargaLama = Number(item.menu.hargaJual);
+      const priceStep = stepSeq++;
+      const priceSignal = evaluatePriceSignalPure(window, {
+        hargaLama,
         stepHargaRp,
+        hpp: hppPerPorsi,
         hargaAcuanPesaing: item.menu.hargaAcuanPesaing
           ? Number(item.menu.hargaAcuanPesaing)
           : null,
         hasRecentPriceChange: Boolean(recentPriceChange),
         hasRecentRejection: Boolean(recentPriceRejection),
         hppComplete,
+        langkahMulai: priceStep,
       });
 
+      if (runId && this.evaluasiAgent) {
+        await this.evaluasiAgent.logToolExecution({
+          runId,
+          namaTool: 'hitung_sinyal_harga',
+          urutan: priceStep,
+          risiko: 'R0',
+          label: `Menghitung sinyal harga ${item.menu.nama} (BE-06..07)`,
+          input: { menuId: item.menuId, hargaLama },
+          output: priceSignal,
+          status: 'sukses',
+          durasiMs: Date.now() - tStart,
+          hasilRingkas: `Sinyal ${priceSignal.kekuatan}`,
+        });
+      }
+
       if (priceSignal.kekuatan !== 'TIDAK_ADA' && priceSignal.hargaBaru) {
-        const hargaLama = Number(item.menu.hargaJual);
         const hargaBaru = priceSignal.hargaBaru;
-        await this.prisma.$transaction(async (tx) => {
+        const marginBaruPct =
+          priceSignal.marginBaruPersen ??
+          (hppPerPorsi !== null && hargaBaru > 0
+            ? roundHalfUpDecimals(((hargaBaru - hppPerPorsi) / hargaBaru) * 100, 2)
+            : 0);
+
+        trackedNumbers.push(hargaLama, hargaBaru, marginBaruPct);
+
+        const createdHarga = await this.prisma.$transaction(async (tx) => {
           const perm = await tx.permintaanUbahHarga.create({
             data: {
               menuId: item.menuId,
               hargaLama,
               hargaBaru,
-              marginBaruPct: 0,
+              marginBaruPct,
               alasan: priceSignal.alasan,
               status: StatusPermintaanUbahHarga.menunggu_approval,
             },
@@ -653,11 +1196,11 @@ export class EvaluasiService {
               menuId: item.menuId,
               hargaLama,
               hargaBaru,
-              dasarEvaluasi: priceSignal.dasar,
+              dasarEvaluasi: priceSignal.dasarEvaluasi,
             },
           });
 
-          await tx.saranPenyesuaian.create({
+          return tx.saranPenyesuaian.create({
             data: {
               evaluasiId: ev.id,
               menuId: item.menuId,
@@ -676,22 +1219,78 @@ export class EvaluasiService {
             },
           });
         });
+
+        saranHargaCount += 1;
+        createdSaranEvents.push({
+          saranId: createdHarga.id,
+          jenis: 'HARGA',
+          approvalId: createdHarga.approvalId ?? undefined,
+        });
       }
     }
+
+    const finalEvalStatus =
+      dataKurangCount === ev.items.length || (ev.items.length > 0 && dataKurangCount > 0 && saranKuantitasCount === 0 && saranHargaCount === 0)
+        ? StatusEvaluasi.DATA_KURANG
+        : StatusEvaluasi.SELESAI;
+
+    trackedNumbers.push(
+      ev.items.length,
+      saranKuantitasCount,
+      saranHargaCount,
+      dataKurangCount,
+    );
+
+    const ringkasan: RingkasanRun | undefined = this.evaluasiAgent
+      ? await this.evaluasiAgent.generateNarrativeSummary({
+          runId,
+          warungId: ev.warungId,
+          evaluasiId: ev.id,
+          tanggal: tanggalStr,
+          totalMenu: ev.items.length,
+          saranKuantitasCount,
+          saranHargaCount,
+          dataKurangCount,
+          trackedNumbers,
+          catatanKonteks: opts?.catatanKonteks,
+          modeDemo: opts?.modeDemo ?? ev.simulasi,
+        })
+      : undefined;
 
     await this.prisma.evaluasiHarian.update({
       where: { id: ev.id },
       data: {
-        status: anyDataKurang
-          ? StatusEvaluasi.DATA_KURANG
-          : StatusEvaluasi.SELESAI,
+        status: finalEvalStatus,
+        ...(ringkasan ? { ringkasan: ringkasan.teks } : {}),
+        versi: { increment: 1 },
       },
     });
+
+    if (runId && this.prisma.agentRun?.update) {
+      await this.prisma.agentRun.update({
+        where: { id: runId },
+        data: {
+          status: finalEvalStatus,
+          selesai: new Date(),
+        },
+      });
+    }
+
+    if (runId && this.runEventService) {
+      await this.runEventService.emit(runId, 'evaluasi.diperbarui', {
+        evaluasiId: ev.id,
+      });
+      for (const sEv of createdSaranEvents) {
+        await this.runEventService.emit(runId, 'saran.dibuat', sEv);
+      }
+      await this.runEventService.emit(runId, 'run.akhir', {
+        status: finalEvalStatus,
+        ringkasan,
+        simulasi: ev.simulasi ?? false,
+      });
+    }
   }
 
-  /**
-   * Pure deterministic BE-04 calculation (exported for EV-H tests).
-   */
   calculateNextPortions(
     window: HistoryWindowRow[],
     opts: {
@@ -701,151 +1300,38 @@ export class EvaluasiService {
       prevSaran?: { nilaiLama: number; nilaiBaru: number } | null;
     },
   ) {
-    const dLast = window[0].porsiDisiapkan;
-    const qValues = window.map((w) =>
-      w.kehabisan ? w.porsiTerjual + w.pemintaTakTerlayani : w.porsiTerjual,
-    );
-    const avgQ = qValues.reduce((s, q) => s + q, 0) / qValues.length;
-    const rawWithBuffer = avgQ * (1 + opts.bufferPersen / 100);
-    const step = Math.max(1, opts.langkahPorsi);
-    const stepped = Math.ceil(rawWithBuffer / step) * step;
-
-    const minBound = Math.max(1, Math.ceil(0.75 * dLast));
-    const maxBound = Math.max(minBound, Math.floor(1.25 * dLast));
-    let porsiBerikut = Math.min(maxBound, Math.max(minBound, stepped));
-
-    if (opts.kapasitasPorsi !== null && opts.kapasitasPorsi !== undefined) {
-      porsiBerikut = Math.min(porsiBerikut, opts.kapasitasPorsi);
-    }
-
-    // Oscillation damping (FR-KTS-05)
-    if (opts.prevSaran) {
-      const prevDir = Math.sign(opts.prevSaran.nilaiBaru - opts.prevSaran.nilaiLama);
-      const currDir = Math.sign(porsiBerikut - dLast);
-      const diffRatio = dLast > 0 ? Math.abs(avgQ - dLast) / dLast : 0;
-      if (prevDir !== 0 && currDir !== 0 && prevDir !== currDir && diffRatio <= 0.15) {
-        porsiBerikut = dLast;
-      }
-    }
-
-    const avgSellThrough =
-      window.reduce((s, w) => s + w.sellThroughPersen, 0) / window.length;
-
-    const alasan =
-      porsiBerikut > dLast
-        ? `Rata-rata permintaan teramati ${roundHalfUpDecimals(avgQ, 1)} porsi (> stok ${dLast}); disarankan naik ke ${porsiBerikut} porsi.`
-        : porsiBerikut < dLast
-          ? `Rata-rata sell-through ${roundHalfUpDecimals(avgSellThrough, 1)}% dengan sisa konsisten; disarankan turun ke ${porsiBerikut} porsi.`
-          : `Porsi tetap ${dLast} porsi (dibatasi kapasitas atau peredam osilasi).`;
-
+    const res = calculateNextPortionsPure(window, opts);
     return {
-      porsiBerikut,
-      alasan,
+      porsiBerikut: res.porsiBerikut ?? window[0]?.porsiDisiapkan ?? 1,
+      alasan: res.alasan,
       dasar: {
         jumlahHari: window.length,
-        avgQ: roundHalfUpDecimals(avgQ, 2),
-        avgSellThrough: roundHalfUpDecimals(avgSellThrough, 1),
-        dLast,
-        minBound,
-        maxBound,
+        avgQ: res.avgQ,
+        avgSellThrough: res.avgSellThrough,
+        dLast: res.dLast ?? 0,
+        minBound: res.minBound,
+        maxBound: res.maxBound,
       },
     };
   }
 
-  /**
-   * Pure deterministic BE-06..08 price signal evaluation (exported for EV-I tests).
-   */
   evaluatePriceSignal(
     window: HistoryWindowRow[],
     opts: {
       hargaLama: number;
       stepHargaRp: number;
+      hpp?: number | null;
       hargaAcuanPesaing?: number | null;
       hasRecentPriceChange: boolean;
       hasRecentRejection: boolean;
       hppComplete: boolean;
     },
-  ): {
-    kekuatan: 'KUAT' | 'SEDANG' | 'TIDAK_ADA';
-    hargaBaru: number | null;
-    alasan: string;
-    dasar: Record<string, unknown>;
-  } {
-    const empty = (reason: string) => ({
-      kekuatan: 'TIDAK_ADA' as const,
-      hargaBaru: null,
-      alasan: reason,
-      dasar: { jumlahHari: window.length, reason },
-    });
-
-    if (window.length < 3) return empty('Data hari sejenis kurang dari 3');
-    if (opts.hasRecentPriceChange) return empty('Masa jeda 14 hari pasca perubahan harga');
-    if (opts.hasRecentRejection) return empty('Usulan harga ditolak dalam 7 hari terakhir');
-    if (!opts.hppComplete) return empty('HPP belum lengkap');
-    if (window.some((w) => w.keluhanHarga === KeluhanHarga.BANYAK)) {
-      return empty('Terdapat keluhan harga BANYAK');
-    }
-
-    const avgSellThrough =
-      window.reduce((s, w) => s + w.sellThroughPersen, 0) / window.length;
-    if (avgSellThrough < 90) {
-      return empty('Rata-rata sell-through di bawah 90%');
-    }
-
-    const latestKendala =
-      window.find((w) => w.kendalaTambah !== null)?.kendalaTambah ??
-      KendalaTambah.TIDAK_TAHU;
-    const isLimited =
-      latestKendala === KendalaTambah.TERBATAS_BAHAN ||
-      latestKendala === KendalaTambah.TERBATAS_KAPASITAS;
-    const threshold = isLimited ? 0.6 : 0.4;
-
-    const fastDays = window.filter(
-      (w) => w.kehabisan && w.kecepatanHabis !== null && w.kecepatanHabis <= threshold,
-    ).length;
-
-    if (fastDays < 3) {
-      return empty(`Hanya ${fastDays} hari habis cepat (ambang ${threshold})`);
-    }
-
-    const kekuatan = fastDays >= 4 ? ('KUAT' as const) : ('SEDANG' as const);
-    const maxAllowed = Math.floor(opts.hargaLama * 1.1);
-    let candidate = opts.hargaLama + opts.stepHargaRp;
-    if (candidate > maxAllowed) {
-      candidate =
-        Math.floor(maxAllowed / opts.stepHargaRp) * opts.stepHargaRp;
-    }
-    if (
-      opts.hargaAcuanPesaing !== null &&
-      opts.hargaAcuanPesaing !== undefined &&
-      candidate > opts.hargaAcuanPesaing
-    ) {
-      candidate =
-        Math.floor(opts.hargaAcuanPesaing / opts.stepHargaRp) * opts.stepHargaRp;
-    }
-
-    if (candidate <= opts.hargaLama) {
-      return empty('Kenaikan melebihi batas 10% atau harga acuan pesaing');
-    }
-
-    return {
-      kekuatan,
-      hargaBaru: candidate,
-      alasan: `Menu habis cepat pada ${fastDays} dari ${window.length} hari sejenis (sell-through ${roundHalfUpDecimals(avgSellThrough, 1)}%, kendala ${latestKendala}).`,
-      dasar: {
-        jumlahHari: window.length,
-        fastDays,
-        threshold,
-        avgSellThrough: roundHalfUpDecimals(avgSellThrough, 1),
-        kendala: latestKendala,
-        hargaLama: opts.hargaLama,
-        hargaBaru: candidate,
-      },
-    };
+  ) {
+    return evaluatePriceSignalPure(window, opts);
   }
 
   /**
-   * BE-09: Post-price-change monitoring after 5 same-type days.
+   * BE-09: Post-price-change monitoring after 5 same-type days (with matching tipeHari filter!).
    */
   async evaluatePostPriceImpact(menuId: string) {
     const monitor = await this.prisma.pemantauanHarga.findFirst({
@@ -854,37 +1340,50 @@ export class EvaluasiService {
     });
     if (!monitor) return null;
 
+    const holidayRow = this.prisma.hariLibur?.findUnique
+      ? await this.prisma.hariLibur.findUnique({
+          where: { tanggal: monitor.mulaiTanggal },
+          select: { tanggal: true },
+        })
+      : null;
+    const startStr = formatDateOnly(monitor.mulaiTanggal);
+    const monitorTipeHari = resolveTipeHari(
+      startStr,
+      holidayRow ? new Set([startStr]) : undefined,
+    ) as TipeHariEvaluasi;
+
     const afterItems = await this.prisma.evaluasiItem.findMany({
       where: {
         menuId,
-        evaluasi: { tanggal: { gt: monitor.mulaiTanggal } },
+        evaluasi: {
+          tipeHari: monitorTipeHari,
+          tanggal: { gt: monitor.mulaiTanggal },
+        },
       },
       include: { evaluasi: true },
       orderBy: { evaluasi: { tanggal: 'asc' } },
       take: 5,
     });
 
-    if (afterItems.length < 5) return null;
+    const impact = evaluatePostPriceImpactPure(
+      Number(monitor.avgTerjualSebelum),
+      afterItems.map((i) => ({
+        porsiTerjual: i.porsiTerjual,
+        sellThroughPersen: Number(i.sellThroughPersen),
+      })),
+    );
 
-    const avgSesudah =
-      afterItems.reduce((s, i) => s + i.porsiTerjual, 0) / afterItems.length;
-    const avgSellThrough =
-      afterItems.reduce((s, i) => s + Number(i.sellThroughPersen), 0) /
-      afterItems.length;
-    const avgSebelum = Number(monitor.avgTerjualSebelum);
+    if (impact.status === 'BELUM_CUKUP') {
+      return null;
+    }
 
-    const dropRatio =
-      avgSebelum > 0 ? (avgSebelum - avgSesudah) / avgSebelum : 0;
-    const shouldRevert = dropRatio >= 0.2 || avgSellThrough < 80;
-
+    const shouldRevert = impact.status === 'USUL_TURUN';
     await this.prisma.pemantauanHarga.update({
       where: { id: monitor.id },
       data: {
-        avgTerjualSesudah: roundHalfUpDecimals(avgSesudah, 2),
-        status: shouldRevert ? 'USUL_TURUN' : 'BERTAHAN',
-        catatan: shouldRevert
-          ? `Penjualan turun ${roundHalfUpDecimals(dropRatio * 100, 1)}% (sell-through ${roundHalfUpDecimals(avgSellThrough, 1)}%)`
-          : 'Harga baru bertahan dengan baik',
+        avgTerjualSesudah: impact.avgTerjualSesudah,
+        status: impact.status,
+        catatan: impact.alasan,
       },
     });
 
@@ -896,7 +1395,7 @@ export class EvaluasiService {
             hargaLama: monitor.hargaBaru,
             hargaBaru: monitor.hargaLama,
             marginBaruPct: 0,
-            alasan: `Pemantauan 5 hari: penjualan turun >= 20% atau sell-through < 80%; usul kembali ke harga Rp ${Number(monitor.hargaLama)}`,
+            alasan: impact.alasan,
             status: StatusPermintaanUbahHarga.menunggu_approval,
           },
         });
@@ -918,12 +1417,27 @@ export class EvaluasiService {
     return { reverted: false };
   }
 
-  async terapkanSaran(saranId: string, actorId: string) {
+  async terapkanSaran(
+    saranId: string,
+    actorId: string,
+    warungId?: string | null,
+  ) {
     const saran = await this.prisma.saranPenyesuaian.findUnique({
       where: { id: saranId },
+      include: { evaluasi: { select: { warungId: true } } },
     });
     if (!saran) {
       throw new DomainException('NOT_FOUND', 'Saran penyesuaian tidak ditemukan');
+    }
+    if (
+      warungId &&
+      saran.evaluasi?.warungId &&
+      saran.evaluasi.warungId !== warungId
+    ) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Akses ditolak: saran bukan milik warung Anda',
+      );
     }
     if (saran.jenis !== JenisSaranPenyesuaian.KUANTITAS) {
       throw new DomainException(
@@ -955,6 +1469,7 @@ export class EvaluasiService {
       if (this.auditService) {
         await this.auditService.append(
           {
+            warungId: saran.evaluasi?.warungId ?? warungId ?? null,
             actorType: 'user',
             actorId,
             aksi: 'evaluasi.saran_porsi_diterapkan',
@@ -974,12 +1489,27 @@ export class EvaluasiService {
     });
   }
 
-  async abaikanSaran(saranId: string, actorId: string) {
+  async abaikanSaran(
+    saranId: string,
+    actorId: string,
+    warungId?: string | null,
+  ) {
     const saran = await this.prisma.saranPenyesuaian.findUnique({
       where: { id: saranId },
+      include: { evaluasi: { select: { warungId: true } } },
     });
     if (!saran) {
       throw new DomainException('NOT_FOUND', 'Saran penyesuaian tidak ditemukan');
+    }
+    if (
+      warungId &&
+      saran.evaluasi?.warungId &&
+      saran.evaluasi.warungId !== warungId
+    ) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Akses ditolak: saran bukan milik warung Anda',
+      );
     }
     if (saran.status !== StatusSaranPenyesuaian.DRAF) {
       throw new DomainException(
@@ -995,6 +1525,7 @@ export class EvaluasiService {
 
     if (this.auditService) {
       await this.auditService.append({
+        warungId: saran.evaluasi?.warungId ?? warungId ?? null,
         actorType: 'user',
         actorId,
         aksi: 'evaluasi.saran_diabaikan',
@@ -1019,7 +1550,7 @@ export class EvaluasiService {
       throw new DomainException('NOT_FOUND', 'Warung tidak ditemukan');
     }
 
-    return this.prisma.warung.update({
+    const updated = await this.prisma.warung.update({
       where: { id: warung.id },
       data: {
         ...(dto.jamBuka !== undefined ? { jamBuka: dto.jamBuka } : {}),
@@ -1032,6 +1563,18 @@ export class EvaluasiService {
           : {}),
       },
     });
+
+    if (
+      this.agentMemory &&
+      (dto.jamBuka !== undefined || dto.jamTutup !== undefined)
+    ) {
+      await this.agentMemory.syncWarungPreferences(updated.id, {
+        jamBuka: updated.jamBuka,
+        jamTutup: updated.jamTutup,
+      });
+    }
+
+    return updated;
   }
 
   computeSellOutSpeed(
@@ -1039,22 +1582,6 @@ export class EvaluasiService {
     jamBuka: string,
     jamTutup: string,
   ): number {
-    const toMins = (t: string) => {
-      const [h, m] = t.split(':').map(Number);
-      return (h || 0) * 60 + (m || 0);
-    };
-    const open = toMins(jamBuka);
-    const close = toMins(jamTutup);
-    const soldOut = toMins(jamHabis);
-    if (close <= open) return 1;
-    const raw = (soldOut - open) / (close - open);
-    return roundHalfUpDecimals(Math.min(1, Math.max(0, raw)), 3);
-  }
-
-  private inferDayType(date: Date): TipeHariEvaluasi {
-    const day = date.getUTCDay();
-    return day === 0 || day === 6
-      ? TipeHariEvaluasi.AKHIR_PEKAN
-      : TipeHariEvaluasi.KERJA;
+    return computeSellOutSpeedPure(jamHabis, jamBuka, jamTutup);
   }
 }
