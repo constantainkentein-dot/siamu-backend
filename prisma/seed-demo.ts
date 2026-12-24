@@ -91,16 +91,18 @@ async function resetAndSeedDemo() {
     },
   });
 
-  const staf = await prisma.pengguna.create({
-    data: {
-      warungId: warung.id,
-      nama: 'Staf Dapur',
-      email: 'staf@siamu.id',
-      passwordHash,
-      peran: PeranPengguna.staf,
-      kontak: '081298765432',
-    },
-  });
+  if (process.env.SEED_INCLUDE_STAF === 'true') {
+    await prisma.pengguna.create({
+      data: {
+        warungId: warung.id,
+        nama: 'Staf Dapur',
+        email: 'staf@siamu.id',
+        passwordHash,
+        peran: PeranPengguna.staf,
+        kontak: '081298765432',
+      },
+    });
+  }
 
   // Bahan + Aliases + Konversi
   const ayam = await prisma.bahan.create({
@@ -375,7 +377,7 @@ async function resetAndSeedDemo() {
   });
 
   console.log(
-    `Demo reset & seed complete! Warung: ${warung.nama} | Pemilik: ${pemilik.email} | Staf: ${staf.email}`,
+    `Demo reset & seed complete! Warung: ${warung.nama} | Pemilik: ${pemilik.email}${process.env.SEED_INCLUDE_STAF === 'true' ? ' | Staf: staf@siamu.id' : ''}`,
   );
 }
 

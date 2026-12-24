@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -8,12 +9,14 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
   ApiParam,
+  ApiQuery,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
@@ -36,6 +39,8 @@ import {
   refreshSchema,
   type RegisterDto,
   registerSchema,
+  type UpdateUserDto,
+  updateUserSchema,
   type UpdateUserStatusDto,
   updateUserStatusSchema,
 } from './dto/auth.schemas.js';
@@ -49,7 +54,7 @@ export class AuthController {
   @Public()
   @Post('register')
   @ApiOperation({
-    summary: 'Registrasi pengguna baru (pengguna pertama otomatis menjadi pemilik)',
+    summary: 'Registrasi pemilik warung baru (otomatis membuat warung & role pemilik)',
   })
   @ApiZodBody(registerSchema)
   @ApiResponse({ status: 201, description: 'Registrasi berhasil, mengembalikan user & JWT tokens' })
@@ -112,15 +117,64 @@ export class AuthController {
 
   @ApiBearerAuth('JWT-auth')
   @Roles(PeranPengguna.pemilik)
+  @Get('users')
+  @ApiOperation({
+    summary: 'Daftar akun staf & pengguna di warung milik sendiri (khusus pemilik)',
+  })
+  @ApiQuery({
+    name: 'peran',
+    required: false,
+    enum: ['pemilik', 'staf'],
+    description: 'Filter opsional berdasarkan peran pengguna',
+  })
+  @ApiResponse({ status: 200, description: 'Daftar pengguna warung berhasil diambil' })
+  @ApiResponse({ status: 403, description: 'Hanya pemilik yang diizinkan' })
+  listUsers(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('peran') peran?: string,
+  ) {
+    let peranFilter: PeranPengguna | undefined;
+    if (peran !== undefined && peran !== '') {
+      if (peran !== PeranPengguna.pemilik && peran !== PeranPengguna.staf) {
+        throw new BadRequestException("Filter peran harus 'pemilik' atau 'staf'");
+      }
+      peranFilter = peran;
+    }
+    return this.authService.listUsers(user, peranFilter);
+  }
+
+  @ApiBearerAuth('JWT-auth')
+  @Roles(PeranPengguna.pemilik)
   @Post('users')
-  @ApiOperation({ summary: 'Tambah akun pengguna baru (khusus pemilik)' })
+  @ApiOperation({
+    summary: 'Tambah akun staf/pengguna baru di warung milik sendiri (khusus pemilik)',
+  })
   @ApiZodBody(createUserSchema)
   @ApiResponse({ status: 201, description: 'Akun pengguna berhasil dibuat' })
   @ApiResponse({ status: 403, description: 'Hanya pemilik yang diizinkan' })
   createUser(
     @Body(new ZodValidationPipe(createUserSchema)) dto: CreateUserDto,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.authService.createUser(dto);
+    return this.authService.createUser(dto, user);
+  }
+
+  @ApiBearerAuth('JWT-auth')
+  @Roles(PeranPengguna.pemilik)
+  @Patch('users/:id')
+  @ApiOperation({
+    summary: 'Ubah profil, status aktif, atau reset password akun staf warung sendiri (khusus pemilik)',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID pengguna' })
+  @ApiZodBody(updateUserSchema)
+  @ApiResponse({ status: 200, description: 'Data pengguna berhasil diperbarui' })
+  @ApiResponse({ status: 403, description: 'Pengguna bukan bagian dari warung Anda' })
+  updateUser(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(updateUserSchema)) dto: UpdateUserDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.authService.updateUser(id, dto, user);
   }
 
   @ApiBearerAuth('JWT-auth')
@@ -136,7 +190,10 @@ export class AuthController {
     dto: UpdateUserStatusDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.authService.updateUserStatus(id, dto, user.id);
+    return this.authService.updateUserStatus(id, dto, {
+      id: user.id,
+      warungId: user.warungId ?? null,
+    });
   }
 
   private extractMeta(req: Request): RequestMeta {

@@ -18,10 +18,22 @@ async function main() {
   const defaultPassword = process.env.SEED_PASSWORD || 'siamu!Database';
   const passwordHash = await hashPassword(defaultPassword);
 
+  let warung = await prisma.warung.findFirst({ where: { aktif: true } });
+  if (!warung) {
+    warung = await prisma.warung.create({
+      data: {
+        nama: 'Warung Makan Siamu Utama',
+        alamat: 'Jl. Merdeka No. 12, Jakarta',
+        kontak: '081234567890',
+      },
+    });
+  }
+
   const pemilik = await prisma.pengguna.upsert({
     where: { email: 'pemilik@siamu.id' },
-    update: { passwordHash, aktif: true },
+    update: { passwordHash, aktif: true, warungId: warung.id },
     create: {
+      warungId: warung.id,
       nama: 'Pemilik Warung',
       email: 'pemilik@siamu.id',
       passwordHash,
@@ -31,18 +43,32 @@ async function main() {
     },
   });
 
-  const staf = await prisma.pengguna.upsert({
-    where: { email: 'staf@siamu.id' },
-    update: { passwordHash, aktif: true },
-    create: {
-      nama: 'Staf Dapur',
-      email: 'staf@siamu.id',
-      passwordHash,
-      peran: PeranPengguna.staf,
-      kontak: '081298765432',
-      aktif: true,
-    },
-  });
+  if (process.env.SEED_INCLUDE_STAF === 'true') {
+    await prisma.pengguna.upsert({
+      where: { email: 'staf@siamu.id' },
+      update: { passwordHash, aktif: true, warungId: warung.id },
+      create: {
+        warungId: warung.id,
+        nama: 'Staf Dapur',
+        email: 'staf@siamu.id',
+        passwordHash,
+        peran: PeranPengguna.staf,
+        kontak: '081298765432',
+        aktif: true,
+      },
+    });
+  } else {
+    const legacyStaf = await prisma.pengguna.findUnique({
+      where: { email: 'staf@siamu.id' },
+      select: { id: true },
+    });
+    if (legacyStaf) {
+      await prisma.refreshToken.deleteMany({
+        where: { penggunaId: legacyStaf.id },
+      });
+      await prisma.pengguna.deleteMany({ where: { id: legacyStaf.id } });
+    }
+  }
 
   // Seed sample bahan if none exist
   const bahanCount = await prisma.bahan.count();
@@ -146,7 +172,11 @@ async function main() {
     console.log(`Seeded sample menu (${menu.nama}) & supplier (${supplier.nama})`);
   }
 
-  console.log(`Seeded users: ${pemilik.email} (pemilik), ${staf.email} (staf)`);
+  console.log(
+    process.env.SEED_INCLUDE_STAF === 'true'
+      ? `Seeded users: ${pemilik.email} (pemilik), staf@siamu.id (staf)`
+      : `Seeded user: ${pemilik.email} (pemilik)`,
+  );
 }
 
 main()

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -14,6 +15,7 @@ import {
   LogoutDto,
   RefreshDto,
   RegisterDto,
+  UpdateUserDto,
   UpdateUserStatusDto,
 } from './dto/auth.schemas.js';
 import {
@@ -62,18 +64,22 @@ export class AuthService {
     const passwordHash = await hashPassword(dto.password);
 
     const user = await this.prisma.$transaction(async (tx) => {
-      const ownerCount = await tx.pengguna.count({
-        where: { peran: PeranPengguna.pemilik },
+      const warung = await tx.warung.create({
+        data: {
+          nama: dto.namaWarung?.trim() || `Warung ${dto.nama}`,
+          alamat: dto.alamatWarung?.trim() || null,
+          kontak: dto.kontak ?? null,
+        },
+        select: { id: true },
       });
-      const peran =
-        ownerCount === 0 ? PeranPengguna.pemilik : PeranPengguna.staf;
 
       return tx.pengguna.create({
         data: {
+          warungId: warung.id,
           nama: dto.nama,
           email: dto.email,
           passwordHash,
-          peran,
+          peran: PeranPengguna.pemilik,
           kontak: dto.kontak ?? null,
           aktif: true,
         },
@@ -253,7 +259,37 @@ export class AuthService {
     return this.toAuthenticatedUser(user);
   }
 
-  async createUser(dto: CreateUserDto): Promise<AuthenticatedUser> {
+  async listUsers(
+    actor: AuthenticatedUser,
+    peranFilter?: PeranPengguna,
+  ): Promise<AuthenticatedUser[]> {
+    const warungId = await this.ensureOwnerWarungId(actor);
+    const rows = await this.prisma.pengguna.findMany({
+      where: {
+        warungId,
+        ...(peranFilter ? { peran: peranFilter } : {}),
+      },
+      orderBy: { dibuatPada: 'desc' },
+      select: {
+        id: true,
+        warungId: true,
+        nama: true,
+        email: true,
+        peran: true,
+        kontak: true,
+        aktif: true,
+      },
+    });
+
+    return rows
+      .filter((r): r is typeof r & { email: string } => Boolean(r.email))
+      .map((r) => this.toAuthenticatedUser(r));
+  }
+
+  async createUser(
+    dto: CreateUserDto,
+    actor?: AuthenticatedUser,
+  ): Promise<AuthenticatedUser> {
     const existing = await this.prisma.pengguna.findUnique({
       where: { email: dto.email },
       select: { id: true },
@@ -262,13 +298,15 @@ export class AuthService {
       throw new ConflictException('Email sudah terdaftar');
     }
 
+    const warungId = actor ? await this.ensureOwnerWarungId(actor) : null;
     const passwordHash = await hashPassword(dto.password);
     const created = await this.prisma.pengguna.create({
       data: {
+        warungId,
         nama: dto.nama,
         email: dto.email,
         passwordHash,
-        peran: dto.peran as PeranPengguna,
+        peran: (dto.peran ?? PeranPengguna.staf) as PeranPengguna,
         kontak: dto.kontak ?? null,
         aktif: true,
       },
@@ -286,12 +324,12 @@ export class AuthService {
     return this.toAuthenticatedUser(created);
   }
 
-  async updateUserStatus(
+  async updateUser(
     targetUserId: string,
-    dto: UpdateUserStatusDto,
-    actorId: string,
+    dto: UpdateUserDto,
+    actor: AuthenticatedUser,
   ): Promise<AuthenticatedUser> {
-    if (targetUserId === actorId && !dto.aktif) {
+    if (targetUserId === actor.id && dto.aktif === false) {
       throw new BadRequestException(
         'Tidak dapat menonaktifkan akun sendiri',
       );
@@ -299,10 +337,79 @@ export class AuthService {
 
     const existing = await this.prisma.pengguna.findUnique({
       where: { id: targetUserId },
-      select: { id: true },
+      select: { id: true, warungId: true },
     });
     if (!existing) {
       throw new NotFoundException('Pengguna tidak ditemukan');
+    }
+
+    if (actor.warungId && existing.warungId !== actor.warungId) {
+      throw new ForbiddenException('Pengguna bukan bagian dari warung Anda');
+    }
+
+    const passwordHash = dto.password
+      ? await hashPassword(dto.password)
+      : undefined;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.pengguna.update({
+        where: { id: targetUserId },
+        data: {
+          ...(dto.nama !== undefined ? { nama: dto.nama } : {}),
+          ...(dto.kontak !== undefined ? { kontak: dto.kontak } : {}),
+          ...(dto.aktif !== undefined ? { aktif: dto.aktif } : {}),
+          ...(passwordHash ? { passwordHash } : {}),
+        },
+        select: {
+          id: true,
+          warungId: true,
+          nama: true,
+          email: true,
+          peran: true,
+          kontak: true,
+          aktif: true,
+        },
+      });
+
+      if (dto.aktif === false || passwordHash) {
+        await tx.refreshToken.updateMany({
+          where: { penggunaId: targetUserId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+
+      return user;
+    });
+
+    return this.toAuthenticatedUser(updated);
+  }
+
+  async updateUserStatus(
+    targetUserId: string,
+    dto: UpdateUserStatusDto,
+    actorOrId: { id: string; warungId?: string | null } | string,
+  ): Promise<AuthenticatedUser> {
+    const actor =
+      typeof actorOrId === 'string'
+        ? { id: actorOrId, warungId: null }
+        : actorOrId;
+
+    if (targetUserId === actor.id && !dto.aktif) {
+      throw new BadRequestException(
+        'Tidak dapat menonaktifkan akun sendiri',
+      );
+    }
+
+    const existing = await this.prisma.pengguna.findUnique({
+      where: { id: targetUserId },
+      select: { id: true, warungId: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Pengguna tidak ditemukan');
+    }
+
+    if (actor.warungId && existing.warungId !== actor.warungId) {
+      throw new ForbiddenException('Pengguna bukan bagian dari warung Anda');
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -331,6 +438,35 @@ export class AuthService {
     });
 
     return this.toAuthenticatedUser(updated);
+  }
+
+  private async ensureOwnerWarungId(actor: AuthenticatedUser): Promise<string> {
+    if (actor.warungId) {
+      return actor.warungId;
+    }
+
+    const dbUser = await this.prisma.pengguna.findUnique({
+      where: { id: actor.id },
+      select: { warungId: true, nama: true, kontak: true },
+    });
+    if (dbUser?.warungId) {
+      return dbUser.warungId;
+    }
+
+    const createdWarung = await this.prisma.warung.create({
+      data: {
+        nama: `Warung ${dbUser?.nama || actor.nama}`,
+        kontak: dbUser?.kontak ?? actor.kontak ?? null,
+      },
+      select: { id: true },
+    });
+
+    await this.prisma.pengguna.update({
+      where: { id: actor.id },
+      data: { warungId: createdWarung.id },
+    });
+
+    return createdWarung.id;
   }
 
   private async issueTokens(
