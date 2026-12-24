@@ -40,4 +40,29 @@ export class StorageController {
     res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
     res.send(buffer);
   }
+
+  @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
+  @Get('menu/:date/:filename')
+  @ApiOperation({
+    summary: 'Unduh / pratinjau foto menu yang dihasilkan agen atau diunggah',
+  })
+  @ApiParam({ name: 'date', example: '2026-12-24' })
+  @ApiParam({ name: 'filename', example: '550e8400-e29b-41d4-a716-446655440000.png' })
+  @ApiResponse({ status: 200, description: 'Stream binary foto menu' })
+  @ApiResponse({ status: 404, description: 'Foto menu tidak ditemukan' })
+  async getMenuImageFile(
+    @Param('date') date: string,
+    @Param('filename') filename: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, mimetype } = await this.storageService.readMenuImage(
+      date,
+      filename,
+    );
+    res.setHeader('Content-Type', mimetype);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.send(buffer);
+  }
 }

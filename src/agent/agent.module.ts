@@ -8,6 +8,8 @@ import { RestockModule } from '../restock/restock.module.js';
 import { StokModule } from '../stok/stok.module.js';
 import { AgentController } from './agent.controller.js';
 import { AgentService } from './agent.service.js';
+import { MenuImageService } from './creative/menu-image.service.js';
+import { RecipeCreativeService } from './creative/recipe-creative.service.js';
 import { AgentMemoryService } from './memory/agent-memory.service.js';
 import { CostGuardService } from './policies/cost-guard.service.js';
 import { PolicyEngineService } from './policies/policy-engine.service.js';
@@ -30,6 +32,8 @@ import { NumberValidator } from './validators/number.validator.js';
   providers: [
     AgentService,
     AgentMemoryService,
+    RecipeCreativeService,
+    MenuImageService,
     CostGuardService,
     PolicyEngineService,
     RunEventService,
@@ -39,6 +43,8 @@ import { NumberValidator } from './validators/number.validator.js';
   exports: [
     AgentService,
     AgentMemoryService,
+    RecipeCreativeService,
+    MenuImageService,
     CostGuardService,
     PolicyEngineService,
     RunEventService,

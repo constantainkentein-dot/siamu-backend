@@ -71,6 +71,12 @@ spec:
               value: gemini-3.5-flash
             - name: AGENT_MODEL
               value: google/gemini-3.5-flash-lite
+            - name: AGENT_MODEL_CREATIVE
+              value: google/gemini-2.5-flash
+            - name: IMAGE_GEN_DRIVER
+              value: gemini
+            - name: IMAGE_GEN_MODEL
+              value: gemini-2.5-flash-image
             - name: DEMO_MODE
               value: "false"
             - name: AGENT_KILL_SWITCH

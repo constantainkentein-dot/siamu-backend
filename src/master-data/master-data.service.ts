@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import { getJakartaDateString, parseDateOnly } from '../common/utils/date.util.js';
-import { SatuanDasar } from '../generated/prisma/enums.js';
+import { Prisma, SatuanDasar } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   addAliasSchema,
@@ -113,6 +113,12 @@ export class MasterDataService {
       data: {
         nama: dto.nama,
         kategori: dto.kategori ?? null,
+        deskripsi: dto.deskripsi ?? null,
+        fotoUrl: dto.fotoUrl ?? null,
+        estimasiMenit: dto.estimasiMenit ?? null,
+        ...(dto.langkahMasak
+          ? { langkahMasak: dto.langkahMasak as unknown as Prisma.InputJsonValue }
+          : {}),
         jumlahPorsiResep: dto.jumlahPorsiResep,
         hargaJual: dto.hargaJual,
         targetMarginPct: dto.targetMarginPct,
@@ -132,10 +138,19 @@ export class MasterDataService {
       throw new DomainException('VERSION_CONFLICT', 'Versi menu tidak cocok');
     }
 
+    const { langkahMasak, ...rest } = dto;
     return this.prisma.menu.update({
       where: { id },
       data: {
-        ...dto,
+        ...rest,
+        ...(langkahMasak !== undefined
+          ? {
+              langkahMasak:
+                langkahMasak === null
+                  ? Prisma.DbNull
+                  : (langkahMasak as unknown as Prisma.InputJsonValue),
+            }
+          : {}),
         version: { increment: 1 },
       },
       include: { resepItems: true },

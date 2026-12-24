@@ -368,6 +368,11 @@ model Menu {
   warungId           String?  @map("warung_id") @db.Uuid
   nama               String   @db.VarChar(150)
   kategori           String?  @db.VarChar(80)
+  deskripsi          String?  @db.Text
+  fotoUrl            String?  @map("foto_url")
+  fotoStatus         String?  @map("foto_status") @db.VarChar(30)
+  estimasiMenit      Int?     @map("estimasi_menit")
+  langkahMasak       Json?    @map("langkah_masak")
   jumlahPorsiResep   Int      @default(1) @map("jumlah_porsi_resep")
   hargaJual          Decimal  @map("harga_jual") @db.Decimal(14, 2)
   targetMarginPct    Decimal  @default(0) @map("target_margin_pct") @db.Decimal(6, 2)
@@ -580,6 +585,7 @@ model KontenMenu {
   gaya             String           @db.VarChar(60)
   versi            Int              @default(1)
   teks             String
+  imageUrl         String?          @map("image_url")
   validationErrors Json?            @map("validation_errors")
   status           StatusKontenMenu @default(draft)
   version          Int              @default(1)

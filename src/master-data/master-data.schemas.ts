@@ -25,9 +25,23 @@ export const addKonversiSchema = z.object({
   faktorKeDasar: z.number().positive(),
 });
 
+export const langkahMasakItemSchema = z.object({
+  langkahKe: z.number().int().positive(),
+  judul: z.string().trim().min(1).max(120),
+  instruksi: z.string().trim().min(1).max(600),
+  durasiMenit: z.number().int().min(0).max(1440).optional(),
+  tips: z.string().trim().max(240).optional(),
+});
+
+export type LangkahMasakItem = z.infer<typeof langkahMasakItemSchema>;
+
 export const createMenuSchema = z.object({
   nama: z.string().trim().min(1).max(150),
   kategori: z.string().trim().max(80).optional(),
+  deskripsi: z.string().trim().max(1000).optional(),
+  fotoUrl: z.string().trim().max(500).optional(),
+  estimasiMenit: z.number().int().positive().max(1440).optional(),
+  langkahMasak: z.array(langkahMasakItemSchema).max(20).optional(),
   jumlahPorsiResep: z.number().int().positive().default(1),
   hargaJual: z.number().positive(),
   targetMarginPct: z.number().min(0).max(99.9).default(0),
@@ -36,6 +50,10 @@ export const createMenuSchema = z.object({
 export const updateMenuSchema = z.object({
   nama: z.string().trim().min(1).max(150).optional(),
   kategori: z.string().trim().max(80).nullable().optional(),
+  deskripsi: z.string().trim().max(1000).nullable().optional(),
+  fotoUrl: z.string().trim().max(500).nullable().optional(),
+  estimasiMenit: z.number().int().positive().max(1440).nullable().optional(),
+  langkahMasak: z.array(langkahMasakItemSchema).max(20).nullable().optional(),
   jumlahPorsiResep: z.number().int().positive().optional(),
   hargaJual: z.number().positive().optional(),
   targetMarginPct: z.number().min(0).max(99.9).optional(),

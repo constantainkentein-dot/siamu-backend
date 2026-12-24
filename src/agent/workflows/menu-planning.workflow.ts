@@ -24,6 +24,7 @@ import {
 } from '../agent.context.js';
 import { PolicyEngineService } from '../policies/policy-engine.service.js';
 import type { AgentMemoryService } from '../memory/agent-memory.service.js';
+import { hasConfiguredLlmCredentials } from '../model/agent-model.factory.js';
 import { MenuValidator } from '../validators/menu.validator.js';
 import { NumberValidator } from '../validators/number.validator.js';
 
@@ -176,12 +177,7 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
     execute: async ({ inputData }) => {
       const { input, prompt } = inputData;
       const runtime = deps.activeRuntimes.get(input.runId)!;
-      const hasLlmKey = Boolean(
-        process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
-          process.env.OPENAI_API_KEY ||
-          process.env.ANTHROPIC_API_KEY ||
-          process.env.MASTRA_GATEWAY_API_KEY,
-      );
+      const hasLlmKey = hasConfiguredLlmCredentials();
 
       if (input.mode === 'aturan' || !hasLlmKey) {
         const summary = await runRuleBasedFallback(deps, runtime, {

@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   HttpStatus,
+  Optional,
   Param,
   ParseUUIDPipe,
   Post,
@@ -36,16 +37,30 @@ import { PeranPengguna } from '../generated/prisma/enums.js';
 import {
   type ExtractNotaDto,
   extractNotaSchema,
+  type GenerateCookingStepsDto,
+  generateCookingStepsSchema,
+  type GenerateMenuPhotoDto,
+  generateMenuPhotoSchema,
+  type GenerateRecipeDto,
+  generateRecipeSchema,
   type StartAgentRunDto,
   startAgentRunSchema,
+  type WebResearchDto,
+  webResearchSchema,
 } from './agent.schemas.js';
 import { AgentService } from './agent.service.js';
+import { MenuImageService } from './creative/menu-image.service.js';
+import { RecipeCreativeService } from './creative/recipe-creative.service.js';
 
 @ApiTags('Agent AI (Mastra)')
 @ApiBearerAuth('JWT-auth')
 @Controller('agent')
 export class AgentController {
-  constructor(private readonly agentService: AgentService) {}
+  constructor(
+    private readonly agentService: AgentService,
+    @Optional() private readonly recipeCreativeService?: RecipeCreativeService,
+    @Optional() private readonly menuImageService?: MenuImageService,
+  ) {}
 
   @Roles(PeranPengguna.pemilik)
   @RequireIdempotency()
@@ -276,5 +291,91 @@ export class AgentController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.agentService.executeApprovedAction(id, user);
+  }
+
+  @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
+  @Post('riset-web')
+  @ApiOperation({
+    summary: 'Riset pasar, harga pesaing, atau ide resep via Mastra webSearchTool & webFetchTool (anti-SSRF)',
+  })
+  @ApiZodBody(webResearchSchema)
+  @ApiResponse({ status: 201, description: 'Ringkasan riset web tersanitasi (<untrusted_data>)' })
+  runWebResearch(
+    @Body(new ZodValidationPipe(webResearchSchema)) dto: WebResearchDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.recipeCreativeService!.runWebResearch(dto, user);
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @RequireIdempotency()
+  @Post('resep/generate')
+  @ApiOperation({
+    summary: 'Generate draf resep baru & langkah masak dari stok aktif/FEFO (HPP dihitung deterministik)',
+  })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(generateRecipeSchema)
+  @ApiResponse({ status: 201, description: 'Draf resep siap review sebelum disimpan ke master Menu' })
+  generateRecipeDraft(
+    @Body(new ZodValidationPipe(generateRecipeSchema)) dto: GenerateRecipeDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.recipeCreativeService!.generateRecipeDraft(dto, user);
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @RequireIdempotency()
+  @Post('menu/:id/langkah-masak/generate')
+  @ApiOperation({
+    summary: 'Generate & simpan panduan langkah memasak (step-by-step) untuk menu yang sudah ada',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID Menu' })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(generateCookingStepsSchema)
+  @ApiResponse({ status: 201, description: 'Langkah masak berhasil dibuat dan disimpan ke Menu' })
+  generateMenuCookingSteps(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(generateCookingStepsSchema))
+    dto: GenerateCookingStepsDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.recipeCreativeService!.generateCookingStepsForMenu(id, dto, user);
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @RequireIdempotency()
+  @Post('menu/:id/foto/generate')
+  @ApiOperation({
+    summary: 'Generate foto menu via Google Gemini Image / OpenAI-compatible API dan simpan persisten ke PVC',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID Menu' })
+  @ApiQuery({
+    name: 'async',
+    required: false,
+    type: Boolean,
+    description: 'Jika true, kembalikan 202 diproses segera dan generate foto di latar belakang',
+  })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(generateMenuPhotoSchema)
+  @ApiResponse({ status: 201, description: 'Foto menu selesai dibuat (mode sinkron)' })
+  @ApiResponse({ status: 202, description: 'Generasi foto dimulai di latar belakang (fotoStatus: diproses)' })
+  async generateMenuPhoto(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(generateMenuPhotoSchema))
+    dto: GenerateMenuPhotoDto,
+    @Query('async') asyncQuery: string | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const isAsync = asyncQuery === 'true' || dto.async === true;
+    const result = await this.menuImageService!.generateMenuPhoto(
+      id,
+      { ...dto, async: isAsync },
+      user,
+    );
+    if (isAsync) {
+      res.status(HttpStatus.ACCEPTED);
+    }
+    return result;
   }
 }

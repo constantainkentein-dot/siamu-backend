@@ -33,6 +33,7 @@ import { createMenuTools } from './tools/menu.tools.js';
 import { createRecipeTools } from './tools/recipe.tools.js';
 import { createStockTools, parseNotaLines } from './tools/stock.tools.js';
 import { createSupplierTools } from './tools/supplier.tools.js';
+import { createWebResearchTools } from './tools/web-research.tools.js';
 import { MenuValidator } from './validators/menu.validator.js';
 import { NumberValidator } from './validators/number.validator.js';
 import {
@@ -92,6 +93,9 @@ export class AgentService {
         pesananService: this.pesananService,
         hargaService: this.hargaService,
         kontenService: this.kontenService,
+      }),
+      ...createWebResearchTools({
+        costGuard: this.costGuard,
       }),
     };
 

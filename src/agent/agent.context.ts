@@ -223,7 +223,7 @@ export function sanitizeToolOutputForModel(value: unknown): unknown {
  */
 export function sanitizeUntrustedData(
   rawText: string,
-  origin: 'nota' | 'csv' | 'supplier' | 'catatan',
+  origin: 'nota' | 'csv' | 'supplier' | 'catatan' | 'web_search' | 'web_page',
 ): SanitizedUntrustedData {
   const check = detectPromptInjection(rawText);
   const neutralizedText = check.detected

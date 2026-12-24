@@ -10,7 +10,8 @@ export interface ToolPolicyMetadata {
     | 'menu'
     | 'supplier'
     | 'approval'
-    | 'evaluasi';
+    | 'evaluasi'
+    | 'research';
   requiresValidator?: 'menu' | 'teks' | 'nota' | 'pertanyaan';
   description: string;
 }
@@ -161,5 +162,17 @@ export const TOOL_REGISTRY: Record<string, ToolPolicyMetadata> = {
     risk: 'R1',
     category: 'evaluasi',
     description: 'Menyimpan saran kuantitas (DRAF) dan mengajukan R2 harga ke Approval Center',
+  },
+  riset_web: {
+    id: 'riset_web',
+    risk: 'R0',
+    category: 'research',
+    description: 'Mencari referensi pasar/resep eksternal lewat webSearchTool (<untrusted_data>)',
+  },
+  baca_halaman_web: {
+    id: 'baca_halaman_web',
+    risk: 'R0',
+    category: 'research',
+    description: 'Membaca konten halaman web publik dengan proteksi SSRF dan sanitasi (<untrusted_data>)',
   },
 };

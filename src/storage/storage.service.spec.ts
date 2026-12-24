@@ -77,4 +77,40 @@ describe('StorageService (local ./uploads & UPLOAD_DIR)', () => {
       service.readNota('2026-12-23', '550e8400-e29b-41d4-a716-446655440000.pdf'),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
+
+  it('uploads and reads back menu images and validates mime/path safety', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'siamu-menu-img-test-'));
+    process.env.UPLOAD_DIR = tmpDir;
+
+    try {
+      const service = new StorageService();
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const uploaded = await service.uploadMenuImage({
+        buffer: pngBytes,
+        mimetype: 'image/png',
+      });
+
+      expect(uploaded.driver).toBe('local');
+      expect(uploaded.key).toMatch(/^menu\/\d{4}-\d{2}-\d{2}\/.+\.png$/);
+      expect(uploaded.url).toBe(`/api/v1/storage/${uploaded.key}`);
+
+      const [, date, filename] = uploaded.key.split('/');
+      const loaded = await service.readMenuImage(date, filename);
+      expect(loaded.mimetype).toBe('image/png');
+      expect(loaded.buffer.equals(pngBytes)).toBe(true);
+
+      await expect(
+        service.readMenuImage('..', 'evil.png'),
+      ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+
+      await expect(
+        service.uploadMenuImage({
+          buffer: pngBytes,
+          mimetype: 'application/pdf',
+        }),
+      ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
