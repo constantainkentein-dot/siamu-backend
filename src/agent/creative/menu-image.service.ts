@@ -6,6 +6,10 @@ import { DomainException } from '../../common/exceptions/domain.exception.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { StorageService } from '../../storage/storage.service.js';
 import {
+  detectPromptInjection,
+  neutralizeInjectionText,
+} from '../agent.context.js';
+import {
   DEFAULT_IMAGE_GEN_MODEL,
   getGoogleApiKey,
 } from '../model/agent-model.factory.js';
@@ -272,6 +276,12 @@ export class MenuImageService {
     if (driver === 'openai_compat') {
       return process.env.IMAGE_GEN_MODEL?.trim() || 'gpt-image-1';
     }
+    if (driver === 'huggingface') {
+      const raw = process.env.IMAGE_GEN_MODEL?.trim();
+      return raw && !raw.startsWith('gemini-') && !raw.startsWith('imagen-')
+        ? raw
+        : 'black-forest-labs/FLUX.1-schnell';
+    }
     return process.env.IMAGE_GEN_MODEL?.trim() || DEFAULT_IMAGE_GEN_MODEL;
   }
 
@@ -292,13 +302,21 @@ export class MenuImageService {
         'overhead 90-degree flat-lay food photography on warm wooden dining table with small sambal bowl and traditional cutlery accents',
     };
 
-    const cleanNote = params.catatanVisual
-      ? params.catatanVisual
-          .replace(/<[^>]+>/g, ' ')
-          .replace(/[\u0000-\u001f\u007f]/g, ' ')
-          .trim()
-          .slice(0, 160)
-      : '';
+    let cleanNote = '';
+    if (params.catatanVisual) {
+      const stripped = params.catatanVisual
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .trim();
+      const check = detectPromptInjection(stripped);
+      if (check.detected) {
+        throw new DomainException(
+          'VALIDATION_FAILED',
+          `Catatan visual ditolak oleh guardrail keamanan (pola terdeteksi: ${check.matchedPatterns.join(', ')})`,
+        );
+      }
+      cleanNote = neutralizeInjectionText(stripped).slice(0, 160);
+    }
 
     return [
       `Realistic high-resolution Indonesian culinary food photograph of "${params.namaMenu}".`,
@@ -331,17 +349,56 @@ export class MenuImageService {
     const openAiBase = process.env.IMAGE_API_BASE_URL?.trim();
     const openAiKey =
       process.env.IMAGE_API_KEY?.trim() || process.env.LLM_API_KEY?.trim();
+    const hfToken =
+      process.env.HF_API_TOKEN?.trim() || process.env.IMAGE_API_KEY?.trim();
 
+    const hasHuggingFace = driver === 'huggingface' && Boolean(hfToken);
     const hasOpenAiCompat =
       driver === 'openai_compat' && Boolean(openAiBase && openAiKey);
-    const hasGemini = driver !== 'openai_compat' && Boolean(googleKey);
+    const hasGemini =
+      driver !== 'openai_compat' &&
+      driver !== 'huggingface' &&
+      Boolean(googleKey);
 
-    if (isDemo || killSwitch || (!hasGemini && !hasOpenAiCompat)) {
+    if (
+      isDemo ||
+      killSwitch ||
+      (!hasGemini && !hasOpenAiCompat && !hasHuggingFace)
+    ) {
       return {
         buffer: buildDeterministicPlaceholderPng(menuName),
         mimetype: 'image/png',
         model: isDemo ? 'demo-placeholder' : 'fallback-placeholder',
         simulasi: true,
+      };
+    }
+
+    if (hasHuggingFace && hfToken) {
+      const model = this.resolveExpectedImageModelLabel(false);
+      const url = `https://router.huggingface.co/hf-inference/models/${model}`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${hfToken}`,
+          Accept: 'image/png',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inputs: prompt }),
+      });
+
+      if (!resp.ok) {
+        throw new DomainException(
+          'VALIDATION_FAILED',
+          `Generasi foto Hugging Face (${model}) gagal (HTTP ${resp.status})`,
+        );
+      }
+
+      const arrayBuf = await resp.arrayBuffer();
+      return {
+        buffer: Buffer.from(arrayBuf),
+        mimetype: resp.headers.get('content-type') || 'image/png',
+        model,
+        simulasi: false,
       };
     }
 
@@ -450,9 +507,13 @@ export class MenuImageService {
     });
 
     if (!resp.ok) {
+      const hint =
+        resp.status === 429
+          ? ' (Free Tier Google AI Studio mematok limit: 0 untuk model gambar; aktifkan billing atau pakai IMAGE_GEN_DRIVER=huggingface / openai_compat)'
+          : '';
       throw new DomainException(
         'VALIDATION_FAILED',
-        `Generasi foto Gemini gagal (HTTP ${resp.status})`,
+        `Generasi foto Gemini gagal (HTTP ${resp.status})${hint}`,
       );
     }
 

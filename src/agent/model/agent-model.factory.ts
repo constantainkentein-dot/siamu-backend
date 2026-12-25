@@ -1,8 +1,8 @@
 import type { MastraModelConfig } from '@mastra/core/llm';
 
 export const DEFAULT_AGENT_MODEL = 'google/gemini-3.5-flash-lite';
-export const DEFAULT_CREATIVE_MODEL = 'google/gemini-2.5-flash';
-export const DEFAULT_IMAGE_GEN_MODEL = 'gemini-2.5-flash-image';
+export const DEFAULT_CREATIVE_MODEL = 'google/gemini-3.5-flash';
+export const DEFAULT_IMAGE_GEN_MODEL = 'gemini-3.1-flash-image';
 
 export type AgentModelTier = 'default' | 'creative';
 export type ResolvedAgentModel =
@@ -42,6 +42,18 @@ function normalizeGatewayModelId(rawId: string, providerPrefix: string): `${stri
     return trimmed as `${string}/${string}`;
   }
   return `${providerPrefix}/${trimmed}` as `${string}/${string}`;
+}
+
+const DEPRECATED_GOOGLE_MODEL_MAP: Record<string, string> = {
+  'google/gemini-2.5-flash': 'google/gemini-3.5-flash',
+  'gemini-2.5-flash': 'google/gemini-3.5-flash',
+  'google/gemini-2.5-flash-lite': 'google/gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite': 'google/gemini-3.5-flash-lite',
+};
+
+export function normalizeGoogleModelId(modelId: string): string {
+  const trimmed = modelId.trim();
+  return DEPRECATED_GOOGLE_MODEL_MAP[trimmed] ?? trimmed;
 }
 
 export function resolveAgentModelId(tier: AgentModelTier = 'default'): string {
@@ -90,15 +102,16 @@ export function resolveAgentModel(
     };
   }
 
+  const normalizedGoogleId = normalizeGoogleModelId(rawModelId);
   const googleApiKey = getGoogleApiKey();
-  if (rawModelId.startsWith('google/') && googleApiKey) {
+  if (normalizedGoogleId.startsWith('google/') && googleApiKey) {
     return {
-      id: rawModelId as `${string}/${string}`,
+      id: normalizedGoogleId as `${string}/${string}`,
       apiKey: googleApiKey,
     };
   }
 
-  return rawModelId;
+  return normalizedGoogleId;
 }
 
 export function pickAgentModel(

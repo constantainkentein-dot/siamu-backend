@@ -468,7 +468,11 @@ export class AgentService {
     let extractedRawText = fallbackRawText?.trim() || '';
 
     if (apiKey) {
-      const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+      const configuredVisionModel = process.env.GEMINI_MODEL?.trim();
+      const model =
+        !configuredVisionModel || configuredVisionModel === 'gemini-2.5-flash'
+          ? 'gemini-3.5-flash'
+          : configuredVisionModel;
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const resp = await fetch(url, {
         method: 'POST',

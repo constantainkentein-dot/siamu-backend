@@ -66,6 +66,7 @@ describe('agent-model.factory', () => {
       id: DEFAULT_CREATIVE_MODEL,
       apiKey: 'ai-studio-gemini-key',
     });
+    expect(DEFAULT_CREATIVE_MODEL).toBe('google/gemini-3.5-flash');
   });
 
   it('separates creative model override from default model', () => {
@@ -104,5 +105,22 @@ describe('agent-model.factory', () => {
       url: 'https://openrouter.ai/api/v1',
       apiKey: 'sk-or-test',
     });
+  });
+
+  it('auto-remaps deprecated google/gemini-2.5-flash env values to google/gemini-3.5-flash', () => {
+    clearAllModelEnv();
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'goog-key';
+    process.env.AGENT_MODEL = 'google/gemini-2.5-flash-lite';
+    process.env.AGENT_MODEL_CREATIVE = 'google/gemini-2.5-flash';
+
+    expect(resolveAgentModel('default')).toEqual({
+      id: 'google/gemini-3.5-flash-lite',
+      apiKey: 'goog-key',
+    });
+    expect(resolveAgentModel('creative')).toEqual({
+      id: 'google/gemini-3.5-flash',
+      apiKey: 'goog-key',
+    });
+    expect(resolveAgentModelLabel('creative')).toBe('google/gemini-3.5-flash');
   });
 });
