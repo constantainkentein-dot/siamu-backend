@@ -157,10 +157,17 @@ export class RunEventService implements OnModuleDestroy {
       res.write(`event: ${ev.event}\n`);
       res.write(`data: ${JSON.stringify(ev.data)}\n\n`);
 
-      if (
-        allowCloseOnTerminal &&
-        (ev.event === 'run.akhir' || ev.event === 'run.gagal')
-      ) {
+      const evStatus =
+        ev.data &&
+        typeof ev.data === 'object' &&
+        typeof (ev.data as { status?: unknown }).status === 'string'
+          ? (ev.data as { status: string }).status.toUpperCase()
+          : '';
+      const isTerminalRunEnd =
+        ev.event === 'run.gagal' ||
+        (ev.event === 'run.akhir' && evStatus !== 'MENUNGGU_JAWABAN');
+
+      if (allowCloseOnTerminal && isTerminalRunEnd) {
         cleanup();
         return true;
       }

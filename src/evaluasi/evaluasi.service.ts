@@ -96,6 +96,8 @@ export class EvaluasiService {
 
     const effectiveWarungId = warung?.id ?? actor.warungId ?? null;
 
+    await this.cleanupStaleRuns(effectiveWarungId);
+
     if (this.costGuard) {
       await this.costGuard.assertWithinRateLimit(effectiveWarungId);
     }
@@ -176,226 +178,237 @@ export class EvaluasiService {
       });
     }
 
-    const sourceAgentPlans = await this.resolveMenuPlansFromAgentRun({
-      sourceAgentRunId: dto.sourceAgentRunId,
-      tanggal: dto.tanggal,
-      warungId: effectiveWarungId,
-    });
-
-    const mh = await this.prisma.menuHarian.findFirst({
-      where: {
-        tanggal: tanggalDate,
-        ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
-      },
-      include: { items: { include: { menu: true } } },
-    });
-
-    const menuPlans =
-      sourceAgentPlans.length > 0
-        ? sourceAgentPlans
-        : mh && mh.items.length > 0
-          ? mh.items.map((i) => ({
-              menu: i.menu,
-              disiapkan: i.targetPorsi,
-            }))
-          : (
-              await this.prisma.menu.findMany({
-                where: {
-                  aktif: true,
-                  ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
-                },
-                orderBy: { nama: 'asc' },
-                take: 5,
-              })
-            ).map((m) => ({
-              menu: m,
-              disiapkan: m.targetPorsiBerikut ?? m.jumlahPorsiResep,
-            }));
-
-    const evaluasi = await this.prisma.evaluasiHarian.upsert({
-      where: {
-        warungId_tanggal: {
-          warungId: effectiveWarungId ?? randomUUID(),
-          tanggal: tanggalDate,
-        },
-      },
-      create: {
+    let createdEvaluasiId: string | null = null;
+    try {
+      const sourceAgentPlans = await this.resolveMenuPlansFromAgentRun({
+        sourceAgentRunId: dto.sourceAgentRunId,
+        tanggal: dto.tanggal,
         warungId: effectiveWarungId,
-        tanggal: tanggalDate,
-        tipeHari,
-        status: StatusEvaluasi.BERJALAN,
-        pemicu: dto.pemicu,
-        runId: agentRunId,
-        ronde: 0,
-        simulasi: isDemo,
-      },
-      update: {
-        tipeHari,
-        status: StatusEvaluasi.BERJALAN,
-        pemicu: dto.pemicu,
-        runId: agentRunId,
-        ronde: 0,
-        simulasi: isDemo,
-        versi: { increment: 1 },
-      },
-    });
+      });
 
-    // FR-DAT-02: check recorded sales mutations linked to this daily menu if present
-    const hasRecordedSales =
-      mh && this.prisma.mutasiStok?.count
-        ? (await this.prisma.mutasiStok.count({
-            where: { menuHarianId: mh.id, tipe: TipeMutasiStok.pakai },
-          })) > 0
-        : false;
-
-    for (const plan of menuPlans) {
-      await this.prisma.evaluasiItem.upsert({
+      const mh = await this.prisma.menuHarian.findFirst({
         where: {
-          evaluasiId_menuId: {
-            evaluasiId: evaluasi.id,
-            menuId: plan.menu.id,
+          tanggal: tanggalDate,
+          ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
+        },
+        include: { items: { include: { menu: true } } },
+      });
+
+      const menuPlans =
+        sourceAgentPlans.length > 0
+          ? sourceAgentPlans
+          : mh && mh.items.length > 0
+            ? mh.items.map((i) => ({
+                menu: i.menu,
+                disiapkan: i.targetPorsi,
+              }))
+            : (
+                await this.prisma.menu.findMany({
+                  where: {
+                    aktif: true,
+                    ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
+                  },
+                  orderBy: { nama: 'asc' },
+                  take: 5,
+                })
+              ).map((m) => ({
+                menu: m,
+                disiapkan: m.targetPorsiBerikut ?? m.jumlahPorsiResep,
+              }));
+
+      const evaluasi = await this.prisma.evaluasiHarian.upsert({
+        where: {
+          warungId_tanggal: {
+            warungId: effectiveWarungId ?? randomUUID(),
+            tanggal: tanggalDate,
           },
         },
         create: {
-          evaluasiId: evaluasi.id,
-          menuId: plan.menu.id,
-          porsiDisiapkan: plan.disiapkan,
-          porsiTerjual: 0,
-          porsiSisa: plan.disiapkan,
-          sellThroughPersen: 0,
-          kehabisan: false,
-          pemintaTakTerlayani: 0,
-        },
-        update: {},
-      });
-    }
-
-    const t0 = Date.now();
-    const { gaps, ctx } = await this.cariCelahData(evaluasi.id, {
-      jamBuka,
-      jamTutup,
-      ronde: 1,
-      hasRecordedSales,
-    });
-
-    if (agentRunId && this.evaluasiAgent) {
-      await this.evaluasiAgent.logToolExecution({
-        runId: agentRunId,
-        namaTool: 'cari_celah_data',
-        urutan: 1,
-        risiko: 'R0',
-        label: 'Memeriksa celah data penjualan & operasional harian',
-        input: { evaluasiId: evaluasi.id, ronde: 1 },
-        output: { jumlahCelah: gaps.length, kode: gaps.map((g) => g.kode) },
-        status: 'sukses',
-        durasiMs: Date.now() - t0,
-        hasilRingkas: `Ditemukan ${gaps.length} celah data`,
-      });
-    }
-
-    const r1Gaps = gaps.filter((g) => g.rondeDisarankan === 1);
-    const chosenGaps = r1Gaps.length > 0 ? gaps : gaps;
-
-    let sesiId: string | null = null;
-    if (chosenGaps.length > 0) {
-      const tQ = Date.now();
-      let proposedQuestions: PertanyaanItem[];
-
-      if (this.evaluasiAgent) {
-        const res = await this.evaluasiAgent.proposeQuestionnaire({
-          runId: agentRunId,
           warungId: effectiveWarungId,
-          evaluasiId: evaluasi.id,
-          tanggal: dto.tanggal,
-          ronde: 1,
-          gaps: chosenGaps,
-          ctx,
-          catatanKonteks: dto.catatanPemilik ? [dto.catatanPemilik] : undefined,
-          modeDemo: dto.modeDemo,
-        });
-        proposedQuestions = res.questions as unknown as PertanyaanItem[];
-        await this.evaluasiAgent.logToolExecution({
+          tanggal: tanggalDate,
+          tipeHari,
+          status: StatusEvaluasi.BERJALAN,
+          pemicu: dto.pemicu,
           runId: agentRunId,
-          namaTool: 'tanya_pemilik',
-          urutan: 2,
-          risiko: 'R1',
-          label: 'Menyusun kuesioner adaptif Ronde 1',
-          input: { ronde: 1, jumlahCelah: chosenGaps.length },
-          output: {
-            jumlahPertanyaan: proposedQuestions.length,
-            usedFallback: res.usedFallback,
-            simulasi: res.simulasi,
-          },
-          status: 'sukses',
-          durasiMs: Date.now() - tQ,
-          hasilRingkas: `${proposedQuestions.length} pertanyaan siap dijawab`,
-        });
-      } else {
-        proposedQuestions = buildDeterministicFallbackQuestions(chosenGaps, {
-          ...ctx,
-          tanggal: dto.tanggal,
-          maxQuestions: 5,
-        }) as unknown as PertanyaanItem[];
-      }
-
-      const validated =
-        this.kuesionerService.validateQuestions(proposedQuestions);
-      const sesi = await this.prisma.sesiPertanyaan.create({
-        data: {
-          evaluasiId: evaluasi.id,
-          runId: agentRunId,
-          ronde: 1,
-          maksRonde: 2,
-          status: StatusSesiPertanyaan.DIAJUKAN,
-          pertanyaanJson: validated as unknown as Prisma.InputJsonValue,
-          drafJson: {} as Prisma.InputJsonValue,
-          kedaluwarsaPada: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          ronde: 0,
+          simulasi: isDemo,
         },
-      });
-      sesiId = sesi.id;
-
-      await this.prisma.evaluasiHarian.update({
-        where: { id: evaluasi.id },
-        data: {
-          status: StatusEvaluasi.MENUNGGU_JAWABAN,
-          ronde: 1,
+        update: {
+          tipeHari,
+          status: StatusEvaluasi.BERJALAN,
+          pemicu: dto.pemicu,
+          runId: agentRunId,
+          ronde: 0,
+          simulasi: isDemo,
           versi: { increment: 1 },
         },
       });
+      createdEvaluasiId = evaluasi.id;
 
-      if (agentRunId && this.prisma.agentRun?.update) {
-        await this.prisma.agentRun.update({
-          where: { id: agentRunId },
-          data: { status: 'MENUNGGU_JAWABAN' },
+      // FR-DAT-02: check recorded sales mutations linked to this daily menu if present
+      const hasRecordedSales =
+        mh && this.prisma.mutasiStok?.count
+          ? (await this.prisma.mutasiStok.count({
+              where: { menuHarianId: mh.id, tipe: TipeMutasiStok.pakai },
+            })) > 0
+          : false;
+
+      for (const plan of menuPlans) {
+        await this.prisma.evaluasiItem.upsert({
+          where: {
+            evaluasiId_menuId: {
+              evaluasiId: evaluasi.id,
+              menuId: plan.menu.id,
+            },
+          },
+          create: {
+            evaluasiId: evaluasi.id,
+            menuId: plan.menu.id,
+            porsiDisiapkan: plan.disiapkan,
+            porsiTerjual: 0,
+            porsiSisa: plan.disiapkan,
+            sellThroughPersen: 0,
+            kehabisan: false,
+            pemintaTakTerlayani: 0,
+          },
+          update: {},
         });
       }
 
-      if (agentRunId && this.runEventService) {
-        await this.runEventService.emit(agentRunId, 'pertanyaan.diajukan', {
-          sesiId: sesi.id,
-          ronde: 1,
-          maksRonde: 2,
-          jumlah: validated.length,
-        });
-        await this.runEventService.emit(agentRunId, 'run.akhir', {
-          status: 'MENUNGGU_JAWABAN',
-          simulasi: isDemo,
-        });
-      }
-    } else {
-      await this.computeSuggestionsForEvaluation(evaluasi.id, {
-        runId: agentRunId,
-        modeDemo: dto.modeDemo,
+      const t0 = Date.now();
+      const { gaps, ctx } = await this.cariCelahData(evaluasi.id, {
+        jamBuka,
+        jamTutup,
+        ronde: 1,
+        hasRecordedSales,
       });
-    }
 
-    return {
-      evaluasiId: evaluasi.id,
-      runId: agentRunId,
-      sesiAktifId: sesiId,
-      status: sesiId ? StatusEvaluasi.MENUNGGU_JAWABAN : StatusEvaluasi.SELESAI,
-      simulasi: isDemo,
-    };
+      if (agentRunId && this.evaluasiAgent) {
+        await this.evaluasiAgent.logToolExecution({
+          runId: agentRunId,
+          namaTool: 'cari_celah_data',
+          urutan: 1,
+          risiko: 'R0',
+          label: 'Memeriksa celah data penjualan & operasional harian',
+          input: { evaluasiId: evaluasi.id, ronde: 1 },
+          output: { jumlahCelah: gaps.length, kode: gaps.map((g) => g.kode) },
+          status: 'sukses',
+          durasiMs: Date.now() - t0,
+          hasilRingkas: `Ditemukan ${gaps.length} celah data`,
+        });
+      }
+
+      const r1Gaps = gaps.filter((g) => g.rondeDisarankan === 1);
+      const chosenGaps = r1Gaps.length > 0 ? gaps : gaps;
+
+      let sesiId: string | null = null;
+      if (chosenGaps.length > 0) {
+        const tQ = Date.now();
+        let proposedQuestions: PertanyaanItem[];
+
+        if (this.evaluasiAgent) {
+          const res = await this.evaluasiAgent.proposeQuestionnaire({
+            runId: agentRunId,
+            warungId: effectiveWarungId,
+            evaluasiId: evaluasi.id,
+            tanggal: dto.tanggal,
+            ronde: 1,
+            gaps: chosenGaps,
+            ctx,
+            catatanKonteks: dto.catatanPemilik ? [dto.catatanPemilik] : undefined,
+            modeDemo: dto.modeDemo,
+          });
+          proposedQuestions = res.questions as unknown as PertanyaanItem[];
+          await this.evaluasiAgent.logToolExecution({
+            runId: agentRunId,
+            namaTool: 'tanya_pemilik',
+            urutan: 2,
+            risiko: 'R1',
+            label: 'Menyusun kuesioner adaptif Ronde 1',
+            input: { ronde: 1, jumlahCelah: chosenGaps.length },
+            output: {
+              jumlahPertanyaan: proposedQuestions.length,
+              usedFallback: res.usedFallback,
+              simulasi: res.simulasi,
+            },
+            status: 'sukses',
+            durasiMs: Date.now() - tQ,
+            hasilRingkas: `${proposedQuestions.length} pertanyaan siap dijawab`,
+          });
+        } else {
+          proposedQuestions = buildDeterministicFallbackQuestions(chosenGaps, {
+            ...ctx,
+            tanggal: dto.tanggal,
+            maxQuestions: 5,
+          }) as unknown as PertanyaanItem[];
+        }
+
+        const validated =
+          this.kuesionerService.validateQuestions(proposedQuestions);
+        const sesi = await this.prisma.sesiPertanyaan.create({
+          data: {
+            evaluasiId: evaluasi.id,
+            runId: agentRunId,
+            ronde: 1,
+            maksRonde: 2,
+            status: StatusSesiPertanyaan.DIAJUKAN,
+            pertanyaanJson: validated as unknown as Prisma.InputJsonValue,
+            drafJson: {} as Prisma.InputJsonValue,
+            kedaluwarsaPada: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          },
+        });
+        sesiId = sesi.id;
+
+        await this.prisma.evaluasiHarian.update({
+          where: { id: evaluasi.id },
+          data: {
+            status: StatusEvaluasi.MENUNGGU_JAWABAN,
+            ronde: 1,
+            versi: { increment: 1 },
+          },
+        });
+
+        if (agentRunId && this.prisma.agentRun?.update) {
+          await this.prisma.agentRun.update({
+            where: { id: agentRunId },
+            data: { status: 'MENUNGGU_JAWABAN' },
+          });
+        }
+
+        if (agentRunId && this.runEventService) {
+          await this.runEventService.emit(agentRunId, 'pertanyaan.diajukan', {
+            sesiId: sesi.id,
+            ronde: 1,
+            maksRonde: 2,
+            jumlah: validated.length,
+          });
+          await this.runEventService.emit(agentRunId, 'run.akhir', {
+            status: 'MENUNGGU_JAWABAN',
+            simulasi: isDemo,
+          });
+        }
+      } else {
+        await this.computeSuggestionsForEvaluation(evaluasi.id, {
+          runId: agentRunId,
+          modeDemo: dto.modeDemo,
+        });
+      }
+
+      return {
+        evaluasiId: evaluasi.id,
+        runId: agentRunId,
+        sesiAktifId: sesiId,
+        status: sesiId ? StatusEvaluasi.MENUNGGU_JAWABAN : StatusEvaluasi.SELESAI,
+        simulasi: isDemo,
+      };
+    } catch (err) {
+      await this.markEvaluationFailedSafely({
+        runId: agentRunId,
+        evaluasiId: createdEvaluasiId,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
   }
 
   async getActiveEvaluation(actor: {
@@ -403,6 +416,8 @@ export class EvaluasiService {
     role: PeranPengguna;
     warungId?: string | null;
   }) {
+    await this.cleanupStaleRuns(actor.warungId ?? null);
+
     const active = await this.prisma.evaluasiHarian.findFirst({
       where: {
         ...(actor.warungId ? { warungId: actor.warungId } : {}),
@@ -795,7 +810,16 @@ export class EvaluasiService {
             });
           }
 
-          return this.getEvaluation(evaluasi.id, actor.warungId);
+          const [evalDetail, nextSesiPayload] = await Promise.all([
+            this.getEvaluation(evaluasi.id, actor.warungId),
+            this.kuesionerService
+              .getSession(nextSesi.id, actor.role, actor.warungId)
+              .catch(() => null),
+          ]);
+          return {
+            ...evalDetail,
+            sesiAktif: nextSesiPayload,
+          };
         }
       }
     }
@@ -807,12 +831,24 @@ export class EvaluasiService {
       });
     }
 
-    await this.computeSuggestionsForEvaluation(evaluasi.id, {
-      runId: activeRunId,
-      modeDemo: evaluasi.simulasi,
-      catatanKonteks,
-    });
-    return this.getEvaluation(evaluasi.id, actor.warungId);
+    try {
+      await this.computeSuggestionsForEvaluation(evaluasi.id, {
+        runId: activeRunId,
+        modeDemo: evaluasi.simulasi,
+        catatanKonteks,
+      });
+      return {
+        ...(await this.getEvaluation(evaluasi.id, actor.warungId)),
+        sesiAktif: null,
+      };
+    } catch (err) {
+      await this.markEvaluationFailedSafely({
+        runId: activeRunId,
+        evaluasiId: evaluasi.id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
   }
 
   /**
@@ -1791,5 +1827,143 @@ export class EvaluasiService {
     }
 
     return [];
+  }
+
+  /**
+   * Auto-cleans stale runs so an old crash/timeout or expired session never
+   * permanently blocks `POST /evaluasi` with 409 RUN_AKTIF.
+   */
+  private async cleanupStaleRuns(warungId: string | null): Promise<void> {
+    if (!this.prisma.agentRun?.findMany) {
+      return;
+    }
+
+    const activeRuns = await this.prisma.agentRun
+      .findMany({
+        where: {
+          ...(warungId ? { warungId } : {}),
+          status: {
+            in: ['berjalan', 'menunggu_jawaban', 'BERJALAN', 'MENUNGGU_JAWABAN'],
+          },
+        },
+        select: { id: true, status: true, mulai: true },
+      })
+      .catch(() => []);
+
+    if (activeRuns.length === 0) return;
+
+    const nowMs = Date.now();
+    const staleRunningCutoffMs = 5 * 60 * 1000;
+
+    for (const run of activeRuns) {
+      const upperStatus = String(run.status).toUpperCase();
+      let shouldExpire = false;
+
+      if (upperStatus === 'BERJALAN') {
+        const startedMs =
+          run.mulai instanceof Date
+            ? run.mulai.getTime()
+            : new Date(run.mulai).getTime();
+        if (Number.isFinite(startedMs) && nowMs - startedMs > staleRunningCutoffMs) {
+          shouldExpire = true;
+        }
+      } else if (upperStatus === 'MENUNGGU_JAWABAN') {
+        if (this.prisma.sesiPertanyaan?.findMany) {
+          const openSessions = await this.prisma.sesiPertanyaan
+            .findMany({
+              where: { runId: run.id, status: StatusSesiPertanyaan.DIAJUKAN },
+              select: { id: true, kedaluwarsaPada: true },
+            })
+            .catch(() => null);
+
+          if (
+            Array.isArray(openSessions) &&
+            (openSessions.length === 0 ||
+              openSessions.every((s) => s.kedaluwarsaPada.getTime() <= nowMs))
+          ) {
+            shouldExpire = true;
+          }
+        }
+      }
+
+      if (!shouldExpire) continue;
+
+      if (this.prisma.sesiPertanyaan?.updateMany) {
+        await this.prisma.sesiPertanyaan
+          .updateMany({
+            where: { runId: run.id, status: StatusSesiPertanyaan.DIAJUKAN },
+            data: { status: StatusSesiPertanyaan.KEDALUWARSA },
+          })
+          .catch(() => undefined);
+      }
+
+      if (this.prisma.evaluasiHarian?.updateMany) {
+        await this.prisma.evaluasiHarian
+          .updateMany({
+            where: {
+              runId: run.id,
+              status: {
+                in: [StatusEvaluasi.BERJALAN, StatusEvaluasi.MENUNGGU_JAWABAN],
+              },
+            },
+            data: {
+              status: StatusEvaluasi.GAGAL,
+              versi: { increment: 1 },
+            },
+          })
+          .catch(() => undefined);
+      }
+
+      if (this.prisma.agentRun?.update) {
+        await this.prisma.agentRun
+          .update({
+            where: { id: run.id },
+            data: { status: 'dibatalkan', selesai: new Date() },
+          })
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  private async markEvaluationFailedSafely(params: {
+    runId: string | null;
+    evaluasiId: string | null;
+    message: string;
+  }): Promise<void> {
+    if (params.runId && this.prisma.sesiPertanyaan?.updateMany) {
+      await this.prisma.sesiPertanyaan
+        .updateMany({
+          where: { runId: params.runId, status: StatusSesiPertanyaan.DIAJUKAN },
+          data: { status: StatusSesiPertanyaan.KEDALUWARSA },
+        })
+        .catch(() => undefined);
+    }
+    if (params.evaluasiId && this.prisma.evaluasiHarian?.update) {
+      await this.prisma.evaluasiHarian
+        .update({
+          where: { id: params.evaluasiId },
+          data: {
+            status: StatusEvaluasi.GAGAL,
+            versi: { increment: 1 },
+          },
+        })
+        .catch(() => undefined);
+    }
+    if (params.runId && this.prisma.agentRun?.update) {
+      await this.prisma.agentRun
+        .update({
+          where: { id: params.runId },
+          data: { status: 'GAGAL', selesai: new Date() },
+        })
+        .catch(() => undefined);
+    }
+    if (params.runId && this.runEventService) {
+      await this.runEventService
+        .emit(params.runId, 'run.gagal', {
+          status: 'GAGAL',
+          error: params.message,
+        })
+        .catch(() => undefined);
+    }
   }
 }

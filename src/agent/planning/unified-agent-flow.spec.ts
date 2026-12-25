@@ -189,7 +189,20 @@ function createStatefulInMemoryPrisma() {
         }
         return row;
       }),
-      updateMany: vi.fn(async () => ({ count: 0 })),
+      updateMany: vi.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const s of state.sesiPertanyaan) {
+          const matchRun = !where?.runId || s.runId === where.runId;
+          const matchEval =
+            !where?.evaluasiId?.in || where.evaluasiId.in.includes(s.evaluasiId);
+          const matchStatus = !where?.status || s.status === where.status;
+          if (matchRun && matchEval && matchStatus) {
+            if (data.status) s.status = data.status;
+            count += 1;
+          }
+        }
+        return { count };
+      }),
     },
     jawabanPertanyaan: {
       upsert: vi.fn(async ({ where, create, update }: any) => {
@@ -304,7 +317,24 @@ function createStatefulInMemoryPrisma() {
         state.evaluasiHarian.push(row);
         return row;
       }),
-      findMany: vi.fn(async () => state.evaluasiHarian),
+      findMany: vi.fn(async ({ where }: any = {}) =>
+        state.evaluasiHarian.filter((e) => {
+          if (where?.runId && e.runId !== where.runId) return false;
+          if (where?.status?.in && !where.status.in.includes(e.status)) return false;
+          return true;
+        }),
+      ),
+      updateMany: vi.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const e of state.evaluasiHarian) {
+          if (!where?.id?.in || where.id.in.includes(e.id)) {
+            if (data.status) e.status = data.status;
+            if (data.versi?.increment) e.versi += data.versi.increment;
+            count += 1;
+          }
+        }
+        return { count };
+      }),
       update: vi.fn(async ({ where, data }: any) => {
         const row = state.evaluasiHarian.find((e) => e.id === where.id);
         if (row) Object.assign(row, data);
@@ -654,5 +684,162 @@ describe('Unified Interactive Agent Flow + Apply Plan -> Evaluasi Loop', () => {
     expect(r2.hppPerencanaan.hppPerPorsiRp).toBeNull();
     expect(r2.hppPerencanaan.marginPerPorsiRp).toBeNull();
     expect(r2.hppPerencanaan.marginPersen).toBeNull();
+  });
+
+  it('allows cancelling uppercase MENUNGGU_JAWABAN agent runs and unsticks linked EvaluasiHarian & SesiPertanyaan', async () => {
+    const { prismaMock, state, warungId } = createStatefulInMemoryPrisma();
+    const pengaturan = {
+      get: vi.fn(async (k: keyof typeof DEFAULT_SETTINGS) => DEFAULT_SETTINGS[k]),
+    } as unknown as PengaturanService;
+    const numberValidator = new NumberValidator();
+    const policyEngine = new PolicyEngineService(
+      prismaMock as unknown as PrismaService,
+      numberValidator,
+    );
+    const menuValidator = new MenuValidator(
+      prismaMock as unknown as PrismaService,
+      pengaturan,
+    );
+    const runEventService = new RunEventService(
+      prismaMock as unknown as PrismaService,
+    );
+
+    const agentService = new AgentService(
+      prismaMock as unknown as PrismaService,
+      pengaturan,
+      { listBatches: vi.fn().mockResolvedValue([]) } as any,
+      { hitung: vi.fn().mockResolvedValue([]) } as any,
+      { suggestMenu: vi.fn().mockResolvedValue({ candidates: [] }), createMenuHarian: vi.fn() } as any,
+      { hitung: vi.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      policyEngine,
+      menuValidator,
+      numberValidator,
+      undefined,
+      undefined,
+      undefined,
+      runEventService,
+      undefined,
+    );
+
+    const runId = randomUUID();
+    const evalId = randomUUID();
+    state.agentRuns.push({
+      id: runId,
+      warungId,
+      penggunaId: actor.id,
+      tujuan: 'EVALUASI_HARIAN',
+      pemicu: 'evaluasi:2026-12-25',
+      status: 'MENUNGGU_JAWABAN',
+      mulai: new Date(),
+      selesai: null,
+    });
+    state.evaluasiHarian.push({
+      id: evalId,
+      warungId,
+      runId,
+      status: 'MENUNGGU_JAWABAN',
+      versi: 1,
+    });
+    state.sesiPertanyaan.push({
+      id: randomUUID(),
+      evaluasiId: evalId,
+      runId,
+      ronde: 1,
+      status: 'DIAJUKAN',
+    });
+
+    const cancelled = await agentService.cancelRun(runId);
+    expect(cancelled.status).toBe('dibatalkan');
+    expect(state.evaluasiHarian[0].status).toBe('GAGAL');
+    expect(state.sesiPertanyaan[0].status).toBe('KEDALUWARSA');
+  });
+
+  it('auto-cleans stale BERJALAN (>5m) runs before starting /evaluasi and rolls back failed startEvaluation', async () => {
+    const { prismaMock, state, warungId } = createStatefulInMemoryPrisma();
+    const pengaturan = {
+      get: vi.fn(async (k: keyof typeof DEFAULT_SETTINGS) => DEFAULT_SETTINGS[k]),
+    } as unknown as PengaturanService;
+    const runEventService = new RunEventService(
+      prismaMock as unknown as PrismaService,
+    );
+
+    const staleRunId = randomUUID();
+    state.agentRuns.push({
+      id: staleRunId,
+      warungId,
+      penggunaId: actor.id,
+      tujuan: 'EVALUASI_HARIAN',
+      pemicu: 'evaluasi:stale',
+      status: 'BERJALAN',
+      mulai: new Date(Date.now() - 10 * 60 * 1000),
+      selesai: null,
+    });
+    state.evaluasiHarian.push({
+      id: randomUUID(),
+      warungId,
+      runId: staleRunId,
+      status: 'BERJALAN',
+      versi: 1,
+    });
+
+    const evalSvc = new EvaluasiService(
+      prismaMock as unknown as PrismaService,
+      {
+        validateQuestions: vi.fn((q) => q),
+        getSession: vi.fn(),
+      } as any,
+      pengaturan,
+      { hitung: vi.fn() } as any,
+      {} as any,
+      undefined,
+      undefined,
+      runEventService,
+      undefined,
+    );
+
+    // Stale >5m run is auto-expired so startEvaluation does NOT throw 409 RUN_AKTIF
+    const started = await evalSvc.startEvaluation(
+      { tanggal: getJakartaDateString(), pemicu: 'MANUAL' },
+      actor,
+    );
+    expect(started.status).toBe('MENUNGGU_JAWABAN');
+    expect(state.agentRuns[0].status).toBe('dibatalkan');
+    expect(state.evaluasiHarian[0].status).toBe('GAGAL');
+
+    // Reset active runs cleanly, then force mid-flight error during startEvaluation
+    state.agentRuns.forEach((r) => {
+      r.status = 'SELESAI';
+    });
+    const crashingKuesioner = {
+      validateQuestions: vi.fn(() => {
+        throw new Error('Catalog boom');
+      }),
+      getSession: vi.fn(),
+    } as any;
+    const crashingEvalSvc = new EvaluasiService(
+      prismaMock as unknown as PrismaService,
+      crashingKuesioner,
+      pengaturan,
+      { hitung: vi.fn() } as any,
+      {} as any,
+      undefined,
+      undefined,
+      runEventService,
+      undefined,
+    );
+
+    await expect(
+      crashingEvalSvc.startEvaluation(
+        { tanggal: getJakartaDateString(), pemicu: 'MANUAL' },
+        actor,
+      ),
+    ).rejects.toThrow('Catalog boom');
+
+    const latestRun = state.agentRuns[state.agentRuns.length - 1];
+    expect(latestRun.status).toBe('GAGAL');
   });
 });

@@ -448,7 +448,13 @@ export class AgentService {
     if (!run) {
       throw new DomainException('NOT_FOUND', 'Agent run tidak ditemukan');
     }
-    if (run.status !== 'berjalan' && run.status !== 'menunggu_jawaban') {
+    const cancellableStatuses = new Set([
+      'berjalan',
+      'menunggu_jawaban',
+      'BERJALAN',
+      'MENUNGGU_JAWABAN',
+    ]);
+    if (!cancellableStatuses.has(run.status)) {
       throw new DomainException(
         'STATE_CONFLICT',
         `Run berada pada status '${run.status}' dan tidak dapat dibatalkan`,
@@ -467,13 +473,48 @@ export class AgentService {
       });
     }
 
-    return this.prisma.agentRun.update({
+    if (this.prisma.evaluasiHarian?.findMany) {
+      const linkedEvals = await this.prisma.evaluasiHarian.findMany({
+        where: {
+          runId,
+          status: { in: ['BERJALAN', 'MENUNGGU_JAWABAN'] },
+        },
+        select: { id: true },
+      });
+      if (linkedEvals.length > 0) {
+        const evalIds = linkedEvals.map((e) => e.id);
+        await this.prisma.evaluasiHarian.updateMany({
+          where: { id: { in: evalIds } },
+          data: { status: 'GAGAL', versi: { increment: 1 } },
+        });
+        if (this.prisma.sesiPertanyaan?.updateMany) {
+          await this.prisma.sesiPertanyaan.updateMany({
+            where: { evaluasiId: { in: evalIds }, status: 'DIAJUKAN' },
+            data: { status: 'KEDALUWARSA' },
+          });
+        }
+      }
+    }
+
+    const cancelled = await this.prisma.agentRun.update({
       where: { id: runId },
       data: {
         status: 'dibatalkan',
         selesai: new Date(),
       },
     });
+
+    if (this.runEventService) {
+      try {
+        await this.runEventService.emit(runId, 'run.akhir', {
+          status: 'DIBATALKAN',
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return cancelled;
   }
 
   async jawabRun(
@@ -824,6 +865,23 @@ export class AgentService {
         jawabanTersimpan: validatedAnswers.length,
         toolCalls,
       };
+    } catch (err) {
+      await this.prisma.agentRun
+        .update({
+          where: { id: runId },
+          data: { status: 'gagal', selesai: new Date() },
+        })
+        .catch(() => undefined);
+      if (this.runEventService) {
+        await this.runEventService
+          .emit(runId, 'run.gagal', {
+            runId,
+            status: 'gagal',
+            error: err instanceof Error ? err.message : String(err),
+          })
+          .catch(() => undefined);
+      }
+      throw err;
     } finally {
       this.activeRuntimes.delete(runId);
     }

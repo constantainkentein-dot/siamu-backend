@@ -125,4 +125,23 @@ describe('RunEventService (SSE + Last-Event-ID replay)', () => {
     expect(text).toContain('id: 4\nevent: run.akhir\n');
     expect((res as unknown as { writableEnded: boolean }).writableEnded).toBe(true);
   });
+
+  it('keeps SSE stream open when live run.akhir carries status MENUNGGU_JAWABAN and closes on SELESAI', async () => {
+    const { res, chunks } = createMockResponse();
+    await service.streamRun('run-r1-r2', undefined, res, { pingIntervalMs: 60_000 });
+
+    await service.emit('run-r1-r2', 'pertanyaan.diajukan', { ronde: 1, jumlah: 5 });
+    await service.emit('run-r1-r2', 'run.akhir', { status: 'MENUNGGU_JAWABAN' });
+
+    expect((res as unknown as { writableEnded: boolean }).writableEnded).toBe(false);
+
+    await service.emit('run-r1-r2', 'saran.dibuat', { saranId: 's-1', jenis: 'HARGA' });
+    await service.emit('run-r1-r2', 'run.akhir', { status: 'SELESAI' });
+
+    const text = chunks.join('');
+    expect(text).toContain('event: pertanyaan.diajukan');
+    expect(text).toContain('event: saran.dibuat');
+    expect(text).toContain('"SELESAI"');
+    expect((res as unknown as { writableEnded: boolean }).writableEnded).toBe(true);
+  });
 });
