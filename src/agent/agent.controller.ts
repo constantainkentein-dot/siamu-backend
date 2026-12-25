@@ -35,6 +35,8 @@ import {
 } from '../common/swagger/swagger.util.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import {
+  type ApplyAgentRunPlanDto,
+  applyAgentRunPlanSchema,
   type ExtractNotaDto,
   extractNotaSchema,
   type GenerateCookingStepsDto,
@@ -43,6 +45,8 @@ import {
   generateMenuPhotoSchema,
   type GenerateRecipeDto,
   generateRecipeSchema,
+  type JawabAgentRunDto,
+  jawabAgentRunSchema,
   type StartAgentRunDto,
   startAgentRunSchema,
   type WebResearchDto,
@@ -110,6 +114,7 @@ export class AgentController {
           type: 'string',
           enum: [
             'berjalan',
+            'menunggu_jawaban',
             'menunggu_approval',
             'selesai',
             'gagal',
@@ -124,6 +129,10 @@ export class AgentController {
         hargaRequestIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
         kontenIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
         approvalIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
+        sesiPertanyaanAktif: { type: 'object', nullable: true },
+        hppPerencanaan: { type: 'object', nullable: true },
+        drafResep: { type: 'object', nullable: true },
+        fotoReferensi: { type: 'array', items: { type: 'object' } },
         toolCallsCount: { type: 'number' },
         rateLimitWaitCount: { type: 'number' },
         totalRateLimitWaitMs: { type: 'number' },
@@ -160,6 +169,62 @@ export class AgentController {
   @ApiResponse({ status: 404, description: 'Agent run tidak ditemukan' })
   getRun(@Param('id', ParseUUIDPipe) id: string) {
     return this.agentService.getRun(id);
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @RequireIdempotency()
+  @Post('run/:id/jawab')
+  @ApiOperation({
+    summary: 'Jawab pertanyaan klarifikasi agen (Ronde 1 -> hitung HPP akurat -> output final)',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID agent run berstatus menunggu_jawaban' })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(jawabAgentRunSchema, {
+    examples: {
+      contohJawab: {
+        summary: 'Contoh jawaban pemilik untuk hitung HPP & lanjutkan run',
+        value: {
+          versi: 1,
+          jawaban: [
+            { pertanyaanId: 'plan_target_porsi_1', status: 'DIJAWAB', nilai: 30 },
+            { pertanyaanId: 'plan_modal_per_porsi_2', status: 'DIJAWAB', nilai: 10500 },
+            { pertanyaanId: 'plan_target_margin_4', status: 'DIJAWAB', nilai: 35 },
+          ],
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Run agen dilanjutkan dengan HPP & margin terverifikasi',
+  })
+  jawabRun(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(jawabAgentRunSchema)) dto: JawabAgentRunDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.agentService.jawabRun(id, dto, user);
+  }
+
+  @Roles(PeranPengguna.pemilik)
+  @RequireIdempotency()
+  @Post('run/:id/terapkan')
+  @ApiOperation({
+    summary: 'Terapkan rencana menu dari agent run menjadi MenuHarian disetujui & siap dievaluasi di /evaluasi',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'ID agent run yang telah selesai' })
+  @ApiIdempotencyHeader()
+  @ApiZodBody(applyAgentRunPlanSchema)
+  @ApiResponse({
+    status: 201,
+    description: 'Menu & MenuHarian berhasil diterapkan dan dicatat ke log plan.diterapkan',
+  })
+  applyRunPlan(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(applyAgentRunPlanSchema)) dto: ApplyAgentRunPlanDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.agentService.applyRunPlan(id, dto, user);
   }
 
   @Roles(PeranPengguna.pemilik)

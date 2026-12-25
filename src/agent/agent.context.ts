@@ -1,9 +1,13 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { DomainException } from '../common/exceptions/domain.exception.js';
+import type { SesiPertanyaan } from '../contracts/kontrak-evaluasi.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
+import type { PlanningHppResult } from './planning/planning-hpp.calculator.js';
+import type { WebImageCandidate } from './tools/web-image-search.js';
 
 export type AgentRunStatus =
   | 'berjalan'
+  | 'menunggu_jawaban'
   | 'menunggu_approval'
   | 'selesai'
   | 'gagal'
@@ -20,9 +24,14 @@ export interface RecordedToolCall {
 
 export interface AgentRuntimeState {
   runId: string;
+  warungId?: string | null;
   penggunaId: string;
   peran: PeranPengguna;
   tanggal: string;
+  tujuan?: string;
+  targetPorsi?: number;
+  ronde: number;
+  interaktif: boolean;
   modeDemo: boolean;
   maxSteps: number;
   maxDurationMs: number;
@@ -41,6 +50,11 @@ export interface AgentRuntimeState {
   createdKontenIds: string[];
   createdApprovalIds: string[];
   rejectedPayloadHashes: Set<string>;
+  pausedForQuestions: boolean;
+  pendingQuestionSession: SesiPertanyaan | null;
+  planningHppResult: PlanningHppResult | null;
+  generatedRecipeDraft: unknown | null;
+  referencePhotos: WebImageCandidate[];
   limitReachedReason?: string;
 }
 
@@ -50,9 +64,14 @@ export type AgentMastraContext = {
 
 export function createAgentRuntimeState(params: {
   runId: string;
+  warungId?: string | null;
   penggunaId: string;
   peran: PeranPengguna;
   tanggal: string;
+  tujuan?: string;
+  targetPorsi?: number;
+  ronde?: number;
+  interaktif?: boolean;
   modeDemo?: boolean;
   maxSteps?: number;
   maxDurationMs?: number;
@@ -61,9 +80,14 @@ export function createAgentRuntimeState(params: {
 }): AgentRuntimeState {
   return {
     runId: params.runId,
+    warungId: params.warungId ?? null,
     penggunaId: params.penggunaId,
     peran: params.peran,
     tanggal: params.tanggal,
+    tujuan: params.tujuan,
+    targetPorsi: params.targetPorsi,
+    ronde: params.ronde ?? 1,
+    interaktif: params.interaktif ?? true,
     modeDemo: params.modeDemo ?? false,
     maxSteps: params.maxSteps ?? 25,
     maxDurationMs: params.maxDurationMs ?? 180_000,
@@ -82,6 +106,11 @@ export function createAgentRuntimeState(params: {
     createdKontenIds: [],
     createdApprovalIds: [],
     rejectedPayloadHashes: new Set<string>(params.rejectedPayloadHashes ?? []),
+    pausedForQuestions: false,
+    pendingQuestionSession: null,
+    planningHppResult: null,
+    generatedRecipeDraft: null,
+    referencePhotos: [],
   };
 }
 

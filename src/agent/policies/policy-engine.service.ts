@@ -68,6 +68,15 @@ export class PolicyEngineService {
   ): Promise<{ proceed: true } | { proceed: false; output: unknown }> {
     const sanitizedInput = this.stripUntrustedSessionArgs(rawInput);
 
+    if (runtime.pausedForQuestions) {
+      const output = {
+        paused: true,
+        message: 'Menunggu jawaban pemilik warung sebelum melanjutkan',
+      };
+      await this.persistToolLog(runtime.runId, toolName, sanitizedInput, output, 'ditolak', 0);
+      return { proceed: false, output };
+    }
+
     if (runtime.abortController.signal.aborted) {
       const output = {
         error: 'RUN_CANCELLED',
@@ -166,6 +175,53 @@ export class PolicyEngineService {
 
     if (!error && output !== undefined) {
       this.numberValidator.collectNumbersFromValue(output, runtime.trackedNumbers);
+
+      if (
+        (toolName === 'cari_gambar_makanan' || toolName === 'riset_web') &&
+        output &&
+        typeof output === 'object'
+      ) {
+        const rawList =
+          (output as { kandidat?: unknown[]; gambar?: unknown[] }).kandidat ??
+          (output as { gambar?: unknown[] }).gambar;
+        if (Array.isArray(rawList)) {
+          const seenUrls = new Set(runtime.referencePhotos.map((p) => p.imageUrl));
+          for (const item of rawList) {
+            if (runtime.referencePhotos.length >= 6) break;
+            if (
+              item &&
+              typeof item === 'object' &&
+              typeof (item as { imageUrl?: unknown }).imageUrl === 'string' &&
+              !seenUrls.has((item as { imageUrl: string }).imageUrl)
+            ) {
+              const cand = item as {
+                judul?: string;
+                imageUrl: string;
+                thumbnailUrl?: string;
+                sumberUrl?: string;
+                provider?: string;
+                lisensi?: string;
+              };
+              seenUrls.add(cand.imageUrl);
+              runtime.referencePhotos.push({
+                judul: cand.judul ?? 'Foto Makanan',
+                imageUrl: cand.imageUrl,
+                thumbnailUrl: cand.thumbnailUrl ?? cand.imageUrl,
+                sumberUrl: cand.sumberUrl ?? cand.imageUrl,
+                provider:
+                  (cand.provider as
+                    | 'wikipedia_id'
+                    | 'wikimedia_commons'
+                    | 'wikipedia_en'
+                    | 'pexels'
+                    | 'unsplash'
+                    | 'demo') ?? 'wikipedia_id',
+                ...(cand.lisensi ? { lisensi: cand.lisensi } : {}),
+              });
+            }
+          }
+        }
+      }
     }
 
     runtime.toolResults.push({

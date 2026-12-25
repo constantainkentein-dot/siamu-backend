@@ -821,6 +821,11 @@ enum KodePertanyaan {
   TARGET_PORSI
   TAKARAN_BAHAN
   CATATAN
+  FOKUS_MENU
+  MODAL_PER_PORSI
+  BAHAN_UTAMA
+  TARGET_MARGIN
+  HARGA_BAHAN_BELI
 
   @@map("kode_pertanyaan")
 }

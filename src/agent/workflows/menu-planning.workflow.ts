@@ -3,6 +3,7 @@ import type { Agent, ToolsInput } from '@mastra/core/agent';
 import { z } from 'zod';
 import { DomainException } from '../../common/exceptions/domain.exception.js';
 import { roundHalfUp } from '../../common/utils/math.util.js';
+import type { SesiPertanyaan } from '../../contracts/kontrak-evaluasi.js';
 import { PeranPengguna } from '../../generated/prisma/enums.js';
 import { HargaService } from '../../harga/harga.service.js';
 import { HppService } from '../../hpp/hpp.service.js';
@@ -38,6 +39,9 @@ export const menuPlanningInputSchema = z.object({
   targetPorsi: z.number().int().positive().optional(),
   catatan: z.string().max(1000).optional(),
   mode: z.enum(['llm', 'aturan']).default('llm'),
+  interaktif: z.boolean().default(true),
+  ronde: z.number().int().min(1).max(3).default(1),
+  resumeContextPrompt: z.string().optional(),
   modeDemo: z.boolean().default(false),
   fallbackOnLlmError: z.boolean().default(true),
   maxSteps: z.number().int().min(1).max(25).default(25),
@@ -48,6 +52,7 @@ export const menuPlanningOutputSchema = z.object({
   runId: z.string().uuid(),
   status: z.enum([
     'berjalan',
+    'menunggu_jawaban',
     'menunggu_approval',
     'selesai',
     'gagal',
@@ -61,6 +66,10 @@ export const menuPlanningOutputSchema = z.object({
   hargaRequestIds: z.array(z.string()),
   kontenIds: z.array(z.string()),
   approvalIds: z.array(z.string()),
+  sesiPertanyaanAktif: z.any().nullable().optional(),
+  hppPerencanaan: z.any().nullable().optional(),
+  drafResep: z.any().nullable().optional(),
+  fotoReferensi: z.array(z.any()).optional(),
   toolCallsCount: z.number(),
   rateLimitWaitCount: z.number(),
   totalRateLimitWaitMs: z.number(),
@@ -83,6 +92,10 @@ export interface MenuPlanningWorkflowDeps {
   pengaturan: PengaturanService;
   prisma: PrismaService;
   agentMemory?: AgentMemoryService;
+  onNeedDeterministicQuestions?: (
+    runtime: AgentRuntimeState,
+    input: z.infer<typeof menuPlanningInputSchema>,
+  ) => Promise<SesiPertanyaan | null>;
   activeRuntimes: Map<string, AgentRuntimeState>;
   rejectedPayloadHashes: Set<string>;
 }
@@ -93,6 +106,7 @@ const stepOutputInternalSchema = z.object({
   rawSummary: z.string(),
   usedFallback: z.boolean(),
   failedError: z.string().nullable(),
+  pausedForQuestions: z.boolean().default(false),
 });
 
 export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
@@ -137,14 +151,28 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
       if (inputData.modeDemo) {
         prompt += `\nMode demo aktif: prioritaskan hasil deterministik, ringkas, dan jelas.`;
       }
+      if (inputData.resumeContextPrompt) {
+        prompt += `\n\n${inputData.resumeContextPrompt}`;
+      } else if (
+        inputData.interaktif &&
+        inputData.mode === 'llm' &&
+        inputData.ronde === 1
+      ) {
+        prompt += `\n\nInstruksi Ronde 1 (Interaktif): Periksa stok/resep DB (serta \`riset_web\` / \`cari_gambar_makanan\` bila perlu) lalu WAJIB panggil \`tanya_pemilik_rencana\` untuk menanyakan ke pemilik tentang pilihan menu, jumlah porsi, perkiraan modal per 1 porsi, bahan utama, dan target margin sebelum menghitung HPP akhir.`;
+      }
 
       const existingRuntime = deps.activeRuntimes.get(inputData.runId);
       if (!existingRuntime) {
         const runtime = createAgentRuntimeState({
           runId: inputData.runId,
+          warungId: inputData.warungId ?? null,
           penggunaId: inputData.penggunaId,
           peran: inputData.peran,
           tanggal: inputData.tanggal,
+          tujuan: inputData.tujuan,
+          targetPorsi: inputData.targetPorsi,
+          ronde: inputData.ronde,
+          interaktif: inputData.interaktif,
           modeDemo: inputData.modeDemo,
           maxSteps: inputData.maxSteps,
           maxDurationMs: inputData.maxDurationMs,
@@ -153,6 +181,11 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
         });
         deps.activeRuntimes.set(inputData.runId, runtime);
       } else {
+        existingRuntime.warungId = inputData.warungId ?? existingRuntime.warungId;
+        existingRuntime.tujuan = inputData.tujuan;
+        existingRuntime.targetPorsi = inputData.targetPorsi;
+        existingRuntime.ronde = inputData.ronde;
+        existingRuntime.interaktif = inputData.interaktif;
         for (const n of allowedNumbers) {
           existingRuntime.allowedPromptNumbers.add(n);
         }
@@ -191,6 +224,7 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
           rawSummary: summary,
           usedFallback: input.mode === 'llm' && !hasLlmKey,
           failedError: null,
+          pausedForQuestions: false,
         };
       }
 
@@ -222,6 +256,18 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
           },
         });
 
+        if (runtime.pausedForQuestions && runtime.pendingQuestionSession) {
+          return {
+            runId: input.runId,
+            prompt,
+            rawSummary:
+              'Menunggu jawaban pemilik warung untuk klarifikasi menu, porsi, modal perkiraan per 1 porsi, bahan utama, dan target margin.',
+            usedFallback: false,
+            failedError: null,
+            pausedForQuestions: true,
+          };
+        }
+
         if (result.tripwire) {
           return {
             runId: input.runId,
@@ -230,7 +276,32 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
             usedFallback: false,
             failedError:
               result.tripwire.reason ?? 'Eksekusi diblokir oleh guardrail keamanan.',
+            pausedForQuestions: false,
           };
+        }
+
+        // Layer-3 safety net: never allow Ronde-1 interactive LLM run to guess HPP/margin without asking
+        if (
+          input.interaktif &&
+          input.ronde === 1 &&
+          !runtime.pausedForQuestions &&
+          !runtime.planningHppResult &&
+          deps.onNeedDeterministicQuestions
+        ) {
+          const sesi = await deps.onNeedDeterministicQuestions(runtime, input);
+          if (sesi) {
+            runtime.pausedForQuestions = true;
+            runtime.pendingQuestionSession = sesi;
+            return {
+              runId: input.runId,
+              prompt,
+              rawSummary:
+                'Menunggu jawaban pemilik warung untuk klarifikasi menu, porsi, modal perkiraan per 1 porsi, bahan utama, dan target margin.',
+              usedFallback: false,
+              failedError: null,
+              pausedForQuestions: true,
+            };
+          }
         }
 
         return {
@@ -239,8 +310,21 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
           rawSummary: result.text || 'Eksekusi agen selesai.',
           usedFallback: false,
           failedError: null,
+          pausedForQuestions: false,
         };
       } catch (err) {
+        if (runtime.pausedForQuestions && runtime.pendingQuestionSession) {
+          return {
+            runId: input.runId,
+            prompt,
+            rawSummary:
+              'Menunggu jawaban pemilik warung untuk klarifikasi menu, porsi, modal perkiraan per 1 porsi, bahan utama, dan target margin.',
+            usedFallback: false,
+            failedError: null,
+            pausedForQuestions: true,
+          };
+        }
+
         if (runtime.abortController.signal.aborted) {
           return {
             runId: input.runId,
@@ -249,12 +333,34 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
               runtime.limitReachedReason ?? 'Run agen dihentikan sebelum selesai.',
             usedFallback: false,
             failedError: null,
+            pausedForQuestions: false,
           };
         }
 
         const errMsg = err instanceof Error ? err.message : String(err);
 
         if (input.fallbackOnLlmError) {
+          if (
+            input.interaktif &&
+            input.ronde === 1 &&
+            deps.onNeedDeterministicQuestions
+          ) {
+            const sesi = await deps.onNeedDeterministicQuestions(runtime, input);
+            if (sesi) {
+              runtime.pausedForQuestions = true;
+              runtime.pendingQuestionSession = sesi;
+              return {
+                runId: input.runId,
+                prompt,
+                rawSummary:
+                  'Menunggu jawaban pemilik warung untuk klarifikasi menu, porsi, modal perkiraan per 1 porsi, bahan utama, dan target margin.',
+                usedFallback: true,
+                failedError: null,
+                pausedForQuestions: true,
+              };
+            }
+          }
+
           const fallbackSummary = await runRuleBasedFallback(deps, runtime, {
             tanggal: input.tanggal,
             targetPorsi: input.targetPorsi,
@@ -266,6 +372,7 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
             rawSummary: `[Mode Aturan Cadangan karena kendala LLM: ${errMsg}]\n${fallbackSummary}`,
             usedFallback: true,
             failedError: null,
+            pausedForQuestions: false,
           };
         }
 
@@ -275,6 +382,7 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
           rawSummary: `Eksekusi agen gagal: ${errMsg}`,
           usedFallback: false,
           failedError: errMsg,
+          pausedForQuestions: false,
         };
       }
     },
@@ -286,6 +394,36 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
     outputSchema: menuPlanningOutputSchema,
     execute: async ({ inputData }) => {
       const runtime = deps.activeRuntimes.get(inputData.runId)!;
+
+      if (inputData.pausedForQuestions && runtime.pendingQuestionSession) {
+        return {
+          runId: inputData.runId,
+          status: 'menunggu_jawaban' as AgentRunStatus,
+          usedFallback: inputData.usedFallback,
+          ringkasan: inputData.rawSummary,
+          menuHarianIds: runtime.createdMenuHarianIds,
+          pesananIds: runtime.createdPesananIds,
+          hargaRequestIds: runtime.createdHargaRequestIds,
+          kontenIds: runtime.createdKontenIds,
+          approvalIds: runtime.createdApprovalIds,
+          sesiPertanyaanAktif: runtime.pendingQuestionSession,
+          hppPerencanaan: runtime.planningHppResult,
+          drafResep: runtime.generatedRecipeDraft,
+          fotoReferensi: runtime.referencePhotos,
+          toolCallsCount: runtime.toolResults.length,
+          rateLimitWaitCount: runtime.rateLimitWaitCount,
+          totalRateLimitWaitMs: runtime.totalRateLimitWaitMs,
+          numberValidationPassed: true,
+          errorMessage: null,
+        };
+      }
+
+      if (runtime.planningHppResult) {
+        deps.numberValidator.collectNumbersFromValue(
+          runtime.planningHppResult,
+          runtime.trackedNumbers,
+        );
+      }
 
       let finalSummary = inputData.rawSummary;
       let numberValidationPassed = true;
@@ -324,6 +462,10 @@ export function createMenuPlanningWorkflow(deps: MenuPlanningWorkflowDeps) {
         hargaRequestIds: runtime.createdHargaRequestIds,
         kontenIds: runtime.createdKontenIds,
         approvalIds: runtime.createdApprovalIds,
+        sesiPertanyaanAktif: null,
+        hppPerencanaan: runtime.planningHppResult,
+        drafResep: runtime.generatedRecipeDraft,
+        fotoReferensi: runtime.referencePhotos,
         toolCallsCount: runtime.toolResults.length,
         rateLimitWaitCount: runtime.rateLimitWaitCount,
         totalRateLimitWaitMs: runtime.totalRateLimitWaitMs,
@@ -643,9 +785,21 @@ function buildDeterministicSummary(
   if (opts?.rejectedSummaryNote) parts.push(opts.rejectedSummaryNote);
   if (opts?.prefix) parts.push(opts.prefix.trim());
 
-  parts.push(
-    `Perencanaan menu untuk ${runtime.tanggal} selesai diproses.`,
-  );
+  parts.push(`Perencanaan menu untuk ${runtime.tanggal} selesai diproses.`);
+
+  const hpp = runtime.planningHppResult;
+  if (hpp) {
+    if (!hpp.marginDapatDihitung || hpp.hppPerPorsiRp === null) {
+      parts.push(
+        `Menu "${hpp.namaMenu}" (${hpp.targetPorsi} porsi): HPP dan margin belum dapat dihitung karena data biaya/modal 1 porsi belum lengkap.`,
+      );
+    } else {
+      parts.push(
+        `Menu "${hpp.namaMenu}" (${hpp.targetPorsi} porsi): HPP Rp ${hpp.hppPerPorsiRp.toLocaleString('id-ID')}/porsi, total modal Rp ${(hpp.totalModalProduksiRp ?? 0).toLocaleString('id-ID')}, saran harga jual Rp ${(hpp.hargaJualDipakaiRp ?? 0).toLocaleString('id-ID')} (margin Rp ${(hpp.marginPerPorsiRp ?? 0).toLocaleString('id-ID')} / ${hpp.marginPersen ?? 0}%).`,
+      );
+    }
+  }
+
   if (runtime.createdMenuHarianIds.length > 0) {
     parts.push(`Draf menu harian: ${runtime.createdMenuHarianIds.join(', ')}.`);
   }
@@ -659,6 +813,11 @@ function buildDeterministicSummary(
   }
   if (runtime.createdKontenIds.length > 0) {
     parts.push(`Draf teks menu: ${runtime.createdKontenIds.join(', ')}.`);
+  }
+  if (runtime.referencePhotos.length > 0) {
+    parts.push(
+      `Foto referensi makanan ditemukan (${runtime.referencePhotos.length} kandidat).`,
+    );
   }
   if (runtime.createdApprovalIds.length > 0) {
     parts.push(

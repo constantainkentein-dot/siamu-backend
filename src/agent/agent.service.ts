@@ -3,11 +3,24 @@ import { Mastra } from '@mastra/core/mastra';
 import { z } from 'zod';
 import { StorageService } from '../storage/storage.service.js';
 import { ApprovalService } from '../approval/approval.service.js';
-import { ExtractNotaDto, StartAgentRunDto } from './agent.schemas.js';
+import {
+  type ApplyAgentRunPlanDto,
+  ExtractNotaDto,
+  type JawabAgentRunDto,
+  StartAgentRunDto,
+} from './agent.schemas.js';
 import { AuthenticatedUser } from '../auth/types/auth.types.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
-import { getJakartaDateString } from '../common/utils/date.util.js';
-import { JenisApproval, PeranPengguna } from '../generated/prisma/enums.js';
+import { getJakartaDateString, parseDateOnly } from '../common/utils/date.util.js';
+import type { JawabanItem, Pertanyaan } from '../contracts/kontrak-evaluasi.js';
+import {
+  JenisApproval,
+  KodePertanyaan,
+  MetodeHpp,
+  PeranPengguna,
+  Prisma,
+  StatusMenuHarian,
+} from '../generated/prisma/client.js';
 import { HargaService } from '../harga/harga.service.js';
 import { HppService } from '../hpp/hpp.service.js';
 import { KontenService } from '../konten/konten.service.js';
@@ -24,16 +37,35 @@ import {
   sanitizeUntrustedData,
 } from './agent.context.js';
 import { createMenuPlannerAgent } from './agents/menu.planner.agent.js';
+import type { RecipeCreativeService } from './creative/recipe-creative.service.js';
 import { AgentMemoryService } from './memory/agent-memory.service.js';
 import { normalizeGoogleRestModelId } from './model/agent-model.factory.js';
+import {
+  calculatePlanningHpp,
+  type PlanningHppResult,
+} from './planning/planning-hpp.calculator.js';
+import {
+  buildDeterministicPlanningQuestions,
+  parsePlanningAnswers,
+  validateAndNormalizePlanningAnswers,
+} from './planning/planning-katalog.js';
 import { CostGuardService } from './policies/cost-guard.service.js';
 import { PolicyEngineService } from './policies/policy-engine.service.js';
+import type { RunEventService } from './run-event.service.js';
 import { createApprovalTools } from './tools/approval.tools.js';
 import { createHppTools } from './tools/hpp.tools.js';
 import { createMenuTools } from './tools/menu.tools.js';
+import {
+  createPlanningInteractiveTools,
+  enrichPlanningIngredients,
+  formatPlanningSession,
+  loadPlanningCatalogContext,
+  persistPlanningQuestionSession,
+} from './tools/planning-interactive.tools.js';
 import { createRecipeTools } from './tools/recipe.tools.js';
 import { createStockTools, parseNotaLines } from './tools/stock.tools.js';
 import { createSupplierTools } from './tools/supplier.tools.js';
+import type { WebImageCandidate } from './tools/web-image-search.js';
 import { createWebResearchTools } from './tools/web-research.tools.js';
 import { MenuValidator } from './validators/menu.validator.js';
 import { NumberValidator } from './validators/number.validator.js';
@@ -67,6 +99,8 @@ export class AgentService {
     @Optional() private readonly storageService?: StorageService,
     @Optional() private readonly costGuard?: CostGuardService,
     @Optional() private readonly agentMemory?: AgentMemoryService,
+    @Optional() private readonly runEventService?: RunEventService,
+    @Optional() private readonly recipeCreativeService?: RecipeCreativeService,
   ) {
     this.tools = {
       ...createStockTools({
@@ -98,6 +132,13 @@ export class AgentService {
       ...createWebResearchTools({
         costGuard: this.costGuard,
       }),
+      ...createPlanningInteractiveTools({
+        prisma: this.prisma,
+        pengaturan: this.pengaturan,
+        stokService: this.stokService,
+        runEventService: this.runEventService,
+        recipeCreativeService: this.recipeCreativeService,
+      }),
     };
 
     const menuPlannerAgent = createMenuPlannerAgent(
@@ -119,6 +160,26 @@ export class AgentService {
       pengaturan: this.pengaturan,
       prisma: this.prisma,
       agentMemory: this.agentMemory,
+      onNeedDeterministicQuestions: async (runtime, input) => {
+        const ctx = await loadPlanningCatalogContext(
+          this.prisma,
+          this.pengaturan,
+          {
+            warungId: input.warungId ?? null,
+            tujuan: input.tujuan,
+            targetPorsi: input.targetPorsi,
+            catatan: input.catatan,
+          },
+        );
+        const pertanyaan = buildDeterministicPlanningQuestions(ctx);
+        return persistPlanningQuestionSession({
+          prisma: this.prisma,
+          runEventService: this.runEventService,
+          runId: runtime.runId,
+          ronde: runtime.ronde,
+          pertanyaan,
+        });
+      },
       activeRuntimes: this.activeRuntimes,
       rejectedPayloadHashes: this.rejectedPayloadHashes,
     });
@@ -151,6 +212,7 @@ export class AgentService {
     const effectiveMode = killSwitch ? 'aturan' : dto.mode;
 
     const tanggal = dto.tanggal ?? getJakartaDateString();
+    const isInteractive = effectiveMode === 'llm' && (dto.interaktif ?? true);
     const pemicu = isDemo
       ? `demo:${dto.tujuan}`.slice(0, 120)
       : dto.tujuan.slice(0, 120);
@@ -166,11 +228,35 @@ export class AgentService {
       },
     });
 
+    if (this.runEventService) {
+      try {
+        await this.runEventService.emit(agentRun.id, 'run.mulai', {
+          runId: agentRun.id,
+          tanggal,
+          tujuan: dto.tujuan,
+          targetPorsi: dto.targetPorsi ?? null,
+          catatan: dto.catatan ?? null,
+          mode: effectiveMode,
+          modeDemo: isDemo,
+          fallbackOnLlmError: dto.fallbackOnLlmError,
+          interaktif: isInteractive,
+          simulasi: isDemo,
+        });
+      } catch {
+        // Non-fatal in test mocks without run_event
+      }
+    }
+
     const runtime = createAgentRuntimeState({
       runId: agentRun.id,
+      warungId: user.warungId ?? null,
       penggunaId: user.id,
       peran: user.peran,
       tanggal,
+      tujuan: dto.tujuan,
+      targetPorsi: dto.targetPorsi,
+      ronde: 1,
+      interaktif: isInteractive,
       modeDemo: isDemo,
       rejectedPayloadHashes: Array.from(this.rejectedPayloadHashes),
     });
@@ -191,6 +277,8 @@ export class AgentService {
             targetPorsi: dto.targetPorsi,
             catatan: dto.catatan,
             mode: effectiveMode,
+            interaktif: isInteractive,
+            ronde: 1,
             modeDemo: isDemo,
             fallbackOnLlmError: dto.fallbackOnLlmError,
             maxSteps: runtime.maxSteps,
@@ -221,6 +309,10 @@ export class AgentService {
             hargaRequestIds: runtime.createdHargaRequestIds,
             kontenIds: runtime.createdKontenIds,
             approvalIds: runtime.createdApprovalIds,
+            sesiPertanyaanAktif: runtime.pendingQuestionSession,
+            hppPerencanaan: runtime.planningHppResult,
+            drafResep: runtime.generatedRecipeDraft,
+            fotoReferensi: runtime.referencePhotos,
             toolCallsCount: runtime.toolResults.length,
             rateLimitWaitCount: runtime.rateLimitWaitCount,
             totalRateLimitWaitMs: runtime.totalRateLimitWaitMs,
@@ -230,13 +322,35 @@ export class AgentService {
           };
         }
 
+        const isPaused = finalPayload.status === 'menunggu_jawaban';
+
         await this.prisma.agentRun.update({
           where: { id: agentRun.id },
           data: {
             status: finalPayload.status,
-            selesai: new Date(),
+            ...(isPaused ? {} : { selesai: new Date() }),
           },
         });
+
+        if (!isPaused && this.runEventService) {
+          try {
+            await this.runEventService.emit(agentRun.id, 'run.akhir', {
+              runId: agentRun.id,
+              status: finalPayload.status,
+              tanggal,
+              tujuan: dto.tujuan,
+              targetPorsi: dto.targetPorsi ?? null,
+              ringkasan: finalPayload.ringkasan,
+              menuHarianIds: finalPayload.menuHarianIds,
+              hppPerencanaan: finalPayload.hppPerencanaan ?? null,
+              drafResep: finalPayload.drafResep ?? null,
+              fotoReferensi: finalPayload.fotoReferensi ?? [],
+              approvalIds: finalPayload.approvalIds,
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
 
         const toolCalls = await this.prisma.toolCallLog.findMany({
           where: { runId: agentRun.id },
@@ -315,7 +429,18 @@ export class AgentService {
     if (!run) {
       throw new DomainException('NOT_FOUND', 'Agent run tidak ditemukan');
     }
-    return run;
+
+    const activeSesi = this.prisma.sesiPertanyaan?.findFirst
+      ? await this.prisma.sesiPertanyaan.findFirst({
+          where: { runId, status: 'DIAJUKAN' },
+          orderBy: { ronde: 'desc' },
+        })
+      : null;
+
+    return {
+      ...run,
+      sesiPertanyaanAktif: activeSesi ? formatPlanningSession(activeSesi) : null,
+    };
   }
 
   async cancelRun(runId: string) {
@@ -323,7 +448,7 @@ export class AgentService {
     if (!run) {
       throw new DomainException('NOT_FOUND', 'Agent run tidak ditemukan');
     }
-    if (run.status !== 'berjalan') {
+    if (run.status !== 'berjalan' && run.status !== 'menunggu_jawaban') {
       throw new DomainException(
         'STATE_CONFLICT',
         `Run berada pada status '${run.status}' dan tidak dapat dibatalkan`,
@@ -335,6 +460,13 @@ export class AgentService {
       active.abortController.abort('Dibatalkan oleh pemilik');
     }
 
+    if (this.prisma.sesiPertanyaan?.updateMany) {
+      await this.prisma.sesiPertanyaan.updateMany({
+        where: { runId, status: 'DIAJUKAN' },
+        data: { status: 'KEDALUWARSA' },
+      });
+    }
+
     return this.prisma.agentRun.update({
       where: { id: runId },
       data: {
@@ -342,6 +474,666 @@ export class AgentService {
         selesai: new Date(),
       },
     });
+  }
+
+  async jawabRun(
+    runId: string,
+    dto: JawabAgentRunDto,
+    user: AuthenticatedUser,
+  ) {
+    const run = await this.prisma.agentRun.findUnique({ where: { id: runId } });
+    if (!run) {
+      throw new DomainException('NOT_FOUND', 'Agent run tidak ditemukan');
+    }
+    if (run.warungId && user.warungId && run.warungId !== user.warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Akses ditolak: run agen bukan milik warung Anda',
+      );
+    }
+    if (run.status !== 'menunggu_jawaban') {
+      throw new DomainException(
+        'STATE_CONFLICT',
+        `Run berada pada status '${run.status}' dan tidak sedang menunggu jawaban`,
+      );
+    }
+
+    const sesi = await this.prisma.sesiPertanyaan.findFirst({
+      where: { runId, status: 'DIAJUKAN' },
+      orderBy: { ronde: 'desc' },
+    });
+    if (!sesi) {
+      throw new DomainException(
+        'NOT_FOUND',
+        'Sesi pertanyaan aktif untuk run ini tidak ditemukan',
+      );
+    }
+    if (dto.versi !== undefined && dto.versi !== sesi.versi) {
+      throw new DomainException(
+        'VERSION_CONFLICT',
+        `Versi sesi pertanyaan (${sesi.versi}) berbeda dengan request (${dto.versi})`,
+        { currentVersion: sesi.versi },
+      );
+    }
+    if (sesi.kedaluwarsaPada.getTime() < Date.now()) {
+      await this.prisma.sesiPertanyaan.update({
+        where: { id: sesi.id },
+        data: { status: 'KEDALUWARSA' },
+      });
+      throw new DomainException(
+        'SESI_KEDALUWARSA',
+        'Sesi pertanyaan telah kedaluwarsa',
+      );
+    }
+
+    const pertanyaanList = Array.isArray(sesi.pertanyaanJson)
+      ? (sesi.pertanyaanJson as unknown as Pertanyaan[])
+      : [];
+    const validatedAnswers = validateAndNormalizePlanningAnswers(
+      pertanyaanList,
+      dto.jawaban as JawabanItem[],
+    );
+
+    const persistAnswers = async () => {
+      for (const ans of validatedAnswers) {
+        await this.prisma.jawabanPertanyaan.upsert({
+          where: {
+            sesiId_pertanyaanId: {
+              sesiId: sesi.id,
+              pertanyaanId: ans.pertanyaanId,
+            },
+          },
+          create: {
+            sesiId: sesi.id,
+            pertanyaanId: ans.pertanyaanId,
+            kode: ans.kode as KodePertanyaan,
+            status: ans.status,
+            nilaiJson: (ans.nilai ?? null) as Prisma.InputJsonValue,
+            dijawabOleh: user.id,
+          },
+          update: {
+            kode: ans.kode as KodePertanyaan,
+            status: ans.status,
+            nilaiJson: (ans.nilai ?? null) as Prisma.InputJsonValue,
+            dijawabOleh: user.id,
+          },
+        });
+      }
+      await this.prisma.sesiPertanyaan.update({
+        where: { id: sesi.id },
+        data: { status: 'DIJAWAB', versi: { increment: 1 } },
+      });
+      await this.prisma.agentRun.update({
+        where: { id: runId },
+        data: { status: 'berjalan' },
+      });
+    };
+
+    if (typeof this.prisma.$transaction === 'function') {
+      await this.prisma.$transaction(async () => {
+        await persistAnswers();
+      });
+    } else {
+      await persistAnswers();
+    }
+
+    if (this.runEventService) {
+      try {
+        await this.runEventService.emit(runId, 'pertanyaan.dijawab', {
+          sesiId: sesi.id,
+          ronde: sesi.ronde,
+          jumlah: validatedAnswers.length,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const startEvent = this.prisma.runEvent?.findFirst
+      ? await this.prisma.runEvent
+          .findFirst({
+            where: { runId, event: 'run.mulai' },
+            orderBy: { seq: 'asc' },
+          })
+          .catch(() => null)
+      : null;
+    const startMeta = (startEvent?.data ?? {}) as Record<string, unknown>;
+
+    const tanggal =
+      typeof startMeta.tanggal === 'string'
+        ? startMeta.tanggal
+        : getJakartaDateString();
+    const tujuan =
+      typeof startMeta.tujuan === 'string' ? startMeta.tujuan : run.pemicu;
+    const origTargetPorsi =
+      typeof startMeta.targetPorsi === 'number'
+        ? startMeta.targetPorsi
+        : undefined;
+    const catatan =
+      typeof startMeta.catatan === 'string' ? startMeta.catatan : undefined;
+    const isDemo = Boolean(run.simulasi || startMeta.modeDemo);
+    const effectiveMode =
+      startMeta.mode === 'aturan' ? 'aturan' : ('llm' as const);
+    const fallbackOnLlmError =
+      typeof startMeta.fallbackOnLlmError === 'boolean'
+        ? startMeta.fallbackOnLlmError
+        : true;
+
+    const effectiveWarungId = run.warungId ?? user.warungId ?? null;
+    const ctx = await loadPlanningCatalogContext(this.prisma, this.pengaturan, {
+      warungId: effectiveWarungId,
+      tujuan,
+      targetPorsi: origTargetPorsi,
+      catatan,
+    });
+
+    const parsed = parsePlanningAnswers(pertanyaanList, validatedAnswers, ctx);
+    const targetPorsiFinal = parsed.targetPorsi ?? origTargetPorsi ?? 10;
+    const targetMarginFinal = parsed.targetMarginPct ?? ctx.targetMarginPct;
+
+    const namaMenuFinal =
+      parsed.namaMenuDipilih ||
+      ctx.menus.find((m) =>
+        tujuan.toLowerCase().includes(m.nama.toLowerCase()),
+      )?.nama ||
+      extractDishNameFromTujuan(tujuan) ||
+      'Menu Pilihan Warung';
+
+    const bahanInputsRaw = [
+      ...parsed.bahanIdsDipilih.map((bahanId) => {
+        const b = ctx.bahanStok.find((item) => item.id === bahanId);
+        return {
+          bahanId,
+          namaBahan: b?.nama ?? 'Bahan',
+        };
+      }),
+      ...parsed.bahanNamaTambahan.map((namaBahan) => ({
+        namaBahan,
+        ...(parsed.hargaBahanBeliRp && parsed.bahanNamaTambahan.length === 1
+          ? { biayaPerPorsiRp: parsed.hargaBahanBeliRp }
+          : {}),
+      })),
+    ];
+
+    const [defaultMarginPct, pembulatanRp] = await Promise.all([
+      this.pengaturan.get('target_margin_pct').catch(() => 35),
+      this.pengaturan.get('step_harga_rp').catch(() => 500),
+    ]);
+
+    const enrichedBahan = await enrichPlanningIngredients({
+      prisma: this.prisma,
+      menuId: parsed.fokusMenuId,
+      bahanDipilih: bahanInputsRaw,
+    });
+
+    const precomputedHpp = calculatePlanningHpp({
+      namaMenu: namaMenuFinal,
+      menuId: parsed.fokusMenuId ?? null,
+      targetPorsi: targetPorsiFinal,
+      modalPerPorsiPemilikRp: parsed.modalPerPorsiRp,
+      bahan: enrichedBahan,
+      targetMarginPct: targetMarginFinal ?? defaultMarginPct,
+      hargaJualTargetRp: parsed.hargaJualTargetRp ?? null,
+      pembulatanRp,
+    });
+
+    const runtime = createAgentRuntimeState({
+      runId,
+      warungId: effectiveWarungId,
+      penggunaId: user.id,
+      peran: user.peran,
+      tanggal,
+      tujuan,
+      targetPorsi: targetPorsiFinal,
+      ronde: sesi.ronde + 1,
+      interaktif: false,
+      modeDemo: isDemo,
+      rejectedPayloadHashes: Array.from(this.rejectedPayloadHashes),
+    });
+    runtime.planningHppResult = precomputedHpp;
+    this.numberValidator.collectNumbersFromValue(
+      precomputedHpp,
+      runtime.trackedNumbers,
+    );
+    this.numberValidator.collectNumbersFromValue(
+      validatedAnswers,
+      runtime.allowedPromptNumbers,
+    );
+    this.activeRuntimes.set(runId, runtime);
+
+    const answerLines: string[] = [
+      `JAWABAN TERKONFIRMASI PEMILIK WARUNG (Ronde ${sesi.ronde}):`,
+      `- Menu dipilih: ${namaMenuFinal}${parsed.fokusMenuId ? ` (menuId: ${parsed.fokusMenuId})` : ' (Menu baru / belum ada di master)'}`,
+      `- Target porsi: ${targetPorsiFinal} porsi`,
+      `- Perkiraan modal 1 porsi dari pemilik: ${parsed.modalPerPorsiRp != null ? `Rp ${parsed.modalPerPorsiRp}` : parsed.tidakTahuModal ? 'TIDAK_TAHU (pemilik belum tahu modal)' : 'Tidak diisi'}`,
+      `- Target margin: ${targetMarginFinal}%`,
+    ];
+    if (bahanInputsRaw.length > 0) {
+      answerLines.push(
+        `- Bahan dipilih: ${bahanInputsRaw.map((b) => b.namaBahan).join(', ')}`,
+      );
+    }
+    if (parsed.catatanTambahan) {
+      const safeCat = sanitizeUntrustedData(parsed.catatanTambahan, 'catatan');
+      answerLines.push(`- Catatan tambahan pemilik:\n${safeCat.wrapped}`);
+    }
+
+    answerLines.push(
+      `\nHASIL HITUNG HPP DETERMINISTIK AWAL (sumber=${precomputedHpp.sumberHpp}):`,
+      precomputedHpp.marginDapatDihitung
+        ? `- HPP terhitung: Rp ${precomputedHpp.hppPerPorsiRp}/porsi | Total modal: Rp ${precomputedHpp.totalModalProduksiRp} | Saran harga jual: Rp ${precomputedHpp.saranHargaJualRp} | Margin: Rp ${precomputedHpp.marginPerPorsiRp}/porsi (${precomputedHpp.marginPersen}%)`
+        : `- PERINGATAN KERAS: HPP dan margin BELUM DAPAT DIHITUNG karena data modal per 1 porsi dan harga bahan belum lengkap. JANGAN mengarang angka margin/harga jual.`,
+      `\nINSTRUKSI RONDE 2:`,
+      `1. WAJIB panggil tool \`hitung_hpp_perencanaan\` dengan data menu ("${namaMenuFinal}"), targetPorsi=${targetPorsiFinal}, targetMarginPct=${targetMarginFinal}${parsed.fokusMenuId ? `, menuId="${parsed.fokusMenuId}"` : ''}${parsed.modalPerPorsiRp ? `, modalPerPorsiPemilikRp=${parsed.modalPerPorsiRp}` : ''}.`,
+      parsed.buatMenuBaru || !parsed.fokusMenuId
+        ? `2. Panggil \`buat_draf_resep\` dan \`cari_gambar_makanan\` untuk menyusun komposisi resep, langkah masak, serta foto referensi menu "${namaMenuFinal}".`
+        : `2. Panggil \`cek_kelayakan_menu\`, \`simpan_rencana_menu\`, serta kelengkapan restock/harga/konten bila diperlukan.`,
+      `3. Sajikan ringkasan akhir dengan HANYA angka terverifikasi dari tool.`,
+    );
+
+    const resumeContextPrompt = answerLines.join('\n');
+
+    try {
+      const workflow = this.mastra.getWorkflow('menuPlanningWorkflow');
+      const wfRun = await workflow.createRun({ runId });
+      const wfResult = await wfRun.start({
+        inputData: {
+          runId,
+          warungId: effectiveWarungId,
+          penggunaId: user.id,
+          peran: user.peran,
+          tanggal,
+          tujuan,
+          targetPorsi: targetPorsiFinal,
+          catatan: catatan,
+          mode: effectiveMode,
+          interaktif: false,
+          ronde: sesi.ronde + 1,
+          resumeContextPrompt,
+          modeDemo: isDemo,
+          fallbackOnLlmError,
+          maxSteps: runtime.maxSteps,
+          maxDurationMs: runtime.maxDurationMs,
+        },
+      });
+
+      const finalPayload =
+        wfResult.status === 'success'
+          ? (wfResult.result as z.infer<typeof menuPlanningOutputSchema>)
+          : {
+              runId,
+              status: 'gagal' as const,
+              usedFallback: false,
+              ringkasan:
+                wfResult.status === 'failed'
+                  ? `Run lanjutan gagal: ${wfResult.error.message}`
+                  : 'Run lanjutan tidak selesai',
+              menuHarianIds: runtime.createdMenuHarianIds,
+              pesananIds: runtime.createdPesananIds,
+              hargaRequestIds: runtime.createdHargaRequestIds,
+              kontenIds: runtime.createdKontenIds,
+              approvalIds: runtime.createdApprovalIds,
+              sesiPertanyaanAktif: null,
+              hppPerencanaan: runtime.planningHppResult,
+              drafResep: runtime.generatedRecipeDraft,
+              fotoReferensi: runtime.referencePhotos,
+              toolCallsCount: runtime.toolResults.length,
+              rateLimitWaitCount: runtime.rateLimitWaitCount,
+              totalRateLimitWaitMs: runtime.totalRateLimitWaitMs,
+              numberValidationPassed: false,
+              errorMessage:
+                wfResult.status === 'failed' ? wfResult.error.message : null,
+            };
+
+      await this.prisma.agentRun.update({
+        where: { id: runId },
+        data: {
+          status: finalPayload.status,
+          selesai: new Date(),
+        },
+      });
+
+      if (this.runEventService) {
+        try {
+          await this.runEventService.emit(runId, 'run.akhir', {
+            runId,
+            status: finalPayload.status,
+            tanggal,
+            tujuan,
+            targetPorsi: targetPorsiFinal,
+            ringkasan: finalPayload.ringkasan,
+            menuHarianIds: finalPayload.menuHarianIds,
+            hppPerencanaan: finalPayload.hppPerencanaan ?? null,
+            drafResep: finalPayload.drafResep ?? null,
+            fotoReferensi: finalPayload.fotoReferensi ?? [],
+            approvalIds: finalPayload.approvalIds,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      const toolCalls = await this.prisma.toolCallLog.findMany({
+        where: { runId },
+        orderBy: { dibuatPada: 'asc' },
+      });
+
+      return {
+        ...finalPayload,
+        mulai: run.mulai.toISOString(),
+        jawabanTersimpan: validatedAnswers.length,
+        toolCalls,
+      };
+    } finally {
+      this.activeRuntimes.delete(runId);
+    }
+  }
+
+  /**
+   * Menerapkan saran menu hasil agent plan menjadi Menu / MenuHarian berstatus disetujui
+   * serta mencatat event `plan.diterapkan` agar langsung siap dievaluasi di `/evaluasi`.
+   */
+  async applyRunPlan(
+    runId: string,
+    dto: ApplyAgentRunPlanDto,
+    user: AuthenticatedUser,
+  ) {
+    const run = await this.prisma.agentRun.findUnique({
+      where: { id: runId },
+      include: {
+        toolCalls: { orderBy: { dibuatPada: 'desc' } },
+      },
+    });
+    if (!run) {
+      throw new DomainException('NOT_FOUND', 'Agent run tidak ditemukan');
+    }
+    if (run.warungId && user.warungId && run.warungId !== user.warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Akses ditolak: run agen bukan milik warung Anda',
+      );
+    }
+    if (
+      run.status !== 'selesai' &&
+      run.status !== 'menunggu_approval'
+    ) {
+      throw new DomainException(
+        'STATE_CONFLICT',
+        `Rencana baru dapat diterapkan bila status run 'selesai' atau 'menunggu_approval' (saat ini '${run.status}')`,
+      );
+    }
+
+    const events = this.prisma.runEvent?.findMany
+      ? await this.prisma.runEvent
+          .findMany({
+            where: { runId },
+            orderBy: { seq: 'desc' },
+          })
+          .catch(() => [])
+      : [];
+
+    const runEndEvent = events.find((e) => e.event === 'run.akhir');
+    const runStartEvent = events.find((e) => e.event === 'run.mulai');
+    const endData = (runEndEvent?.data ?? {}) as Record<string, unknown>;
+    const startData = (runStartEvent?.data ?? {}) as Record<string, unknown>;
+
+    const hppLog = run.toolCalls.find(
+      (tc) => tc.namaTool === 'hitung_hpp_perencanaan' && tc.status === 'sukses',
+    );
+    const recipeLog = run.toolCalls.find(
+      (tc) => tc.namaTool === 'buat_draf_resep' && tc.status === 'sukses',
+    );
+    const imgLog = run.toolCalls.find(
+      (tc) => tc.namaTool === 'cari_gambar_makanan' && tc.status === 'sukses',
+    );
+
+    const hpp =
+      (endData.hppPerencanaan as PlanningHppResult | null | undefined) ??
+      (hppLog?.output as PlanningHppResult | undefined) ??
+      null;
+    const drafResep =
+      (endData.drafResep as { draft?: Record<string, unknown> } | null | undefined) ??
+      (recipeLog?.output
+        ? { draft: recipeLog.output as Record<string, unknown> }
+        : null);
+    const fotoList: WebImageCandidate[] = Array.isArray(endData.fotoReferensi)
+      ? (endData.fotoReferensi as WebImageCandidate[])
+      : Array.isArray(
+            (imgLog?.output as unknown as { kandidat?: unknown[] } | undefined)
+              ?.kandidat,
+          )
+        ? ((imgLog?.output as unknown as { kandidat: WebImageCandidate[] })
+            .kandidat ?? [])
+        : [];
+
+    const targetTanggal =
+      dto.tanggal ??
+      (typeof endData.tanggal === 'string'
+        ? endData.tanggal
+        : typeof startData.tanggal === 'string'
+          ? startData.tanggal
+          : getJakartaDateString());
+
+    const targetPorsi =
+      dto.targetPorsi ??
+      hpp?.targetPorsi ??
+      (typeof startData.targetPorsi === 'number' ? startData.targetPorsi : 20);
+
+    const hppPerPorsiRp =
+      hpp?.hppPerPorsiRp ??
+      (typeof drafResep?.draft?.estimasiHppPerPorsiRp === 'number'
+        ? (drafResep.draft.estimasiHppPerPorsiRp as number)
+        : null);
+
+    const hargaJualFinal =
+      dto.hargaJualRp ??
+      hpp?.hargaJualDipakaiRp ??
+      (typeof drafResep?.draft?.saranHargaJualRp === 'number'
+        ? (drafResep.draft.saranHargaJualRp as number)
+        : 15000);
+
+    const effectiveWarungId = run.warungId ?? user.warungId ?? null;
+    const existingMenuHarianIds = Array.isArray(endData.menuHarianIds)
+      ? (endData.menuHarianIds as string[])
+      : [];
+
+    let appliedMenuHarianId: string | null = existingMenuHarianIds[0] ?? null;
+    let appliedMenuIds: string[] = [];
+    let appliedMenuName = hpp?.namaMenu ?? 'Menu Rencana Agen';
+
+    if (appliedMenuHarianId && this.prisma.menuHarian?.findUnique) {
+      const mh = await this.prisma.menuHarian.findUnique({
+        where: { id: appliedMenuHarianId },
+        include: { items: { include: { menu: true } } },
+      });
+      if (mh) {
+        await this.prisma.menuHarian.update({
+          where: { id: mh.id },
+          data: { status: StatusMenuHarian.disetujui },
+        });
+        for (const item of mh.items) {
+          appliedMenuIds.push(item.menuId);
+          appliedMenuName = item.menu?.nama ?? appliedMenuName;
+          await this.prisma.menu.update({
+            where: { id: item.menuId },
+            data: {
+              targetPorsiBerikut: dto.targetPorsi ?? item.targetPorsi,
+              ...(dto.hargaJualRp ? { hargaJual: dto.hargaJualRp } : {}),
+            },
+          });
+          if (dto.targetPorsi) {
+            await this.prisma.menuHarianItem.update({
+              where: { id: item.id },
+              data: { targetPorsi: dto.targetPorsi },
+            });
+          }
+        }
+      } else {
+        appliedMenuHarianId = null;
+      }
+    }
+
+    if (!appliedMenuHarianId) {
+      let targetMenuId = hpp?.menuId ?? null;
+      if (targetMenuId && this.prisma.menu?.findUnique) {
+        const existingMenu = await this.prisma.menu.findUnique({
+          where: { id: targetMenuId },
+        });
+        if (existingMenu) {
+          appliedMenuName = existingMenu.nama;
+          await this.prisma.menu.update({
+            where: { id: existingMenu.id },
+            data: {
+              targetPorsiBerikut: targetPorsi,
+              ...(dto.hargaJualRp ? { hargaJual: dto.hargaJualRp } : {}),
+              ...(!existingMenu.fotoUrl && fotoList[0]?.imageUrl
+                ? { fotoUrl: fotoList[0].imageUrl, fotoStatus: 'selesai' }
+                : {}),
+            },
+          });
+        } else {
+          targetMenuId = null;
+        }
+      }
+
+      if (!targetMenuId) {
+        const createdMenu = await this.prisma.menu.create({
+          data: {
+            warungId: effectiveWarungId,
+            nama:
+              hpp?.namaMenu ??
+              (typeof drafResep?.draft?.namaMenu === 'string'
+                ? (drafResep.draft.namaMenu as string)
+                : appliedMenuName),
+            kategori:
+              typeof drafResep?.draft?.kategori === 'string'
+                ? (drafResep.draft.kategori as string)
+                : 'Lauk Harian',
+            deskripsi:
+              typeof drafResep?.draft?.deskripsi === 'string'
+                ? (drafResep.draft.deskripsi as string)
+                : `Rencana menu dari agen (${run.pemicu})`,
+            fotoUrl: fotoList[0]?.imageUrl ?? null,
+            fotoStatus: fotoList[0]?.imageUrl ? 'selesai' : null,
+            estimasiMenit:
+              typeof drafResep?.draft?.estimasiMenit === 'number'
+                ? (drafResep.draft.estimasiMenit as number)
+                : null,
+            langkahMasak: Array.isArray(drafResep?.draft?.langkahMasak)
+              ? (drafResep.draft.langkahMasak as Prisma.InputJsonValue)
+              : Prisma.JsonNull,
+            jumlahPorsiResep: targetPorsi,
+            hargaJual: hargaJualFinal,
+            targetMarginPct: hpp?.targetMarginPct ?? 35,
+            targetPorsiBerikut: targetPorsi,
+            aktif: true,
+          },
+        });
+        targetMenuId = createdMenu.id;
+        appliedMenuName = createdMenu.nama;
+      }
+
+      appliedMenuIds = [targetMenuId];
+
+      if (hppPerPorsiRp && hppPerPorsiRp > 0 && this.prisma.snapshotHpp?.create) {
+        const marginRp = hargaJualFinal - hppPerPorsiRp;
+        const marginPct =
+          hargaJualFinal > 0
+            ? Math.round(((marginRp / hargaJualFinal) * 100) * 10) / 10
+            : 0;
+        await this.prisma.snapshotHpp.create({
+          data: {
+            menuId: targetMenuId,
+            tanggal: parseDateOnly(targetTanggal),
+            metode: MetodeHpp.fefo,
+            hpp: hppPerPorsiRp,
+            hargaJual: hargaJualFinal,
+            marginRp,
+            marginPct,
+            rincian: (hpp?.statusStokBahan ?? []) as unknown as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      const tanggalDate = parseDateOnly(targetTanggal);
+      const existingMh = this.prisma.menuHarian?.findFirst
+        ? await this.prisma.menuHarian.findFirst({
+            where: {
+              tanggal: tanggalDate,
+              ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
+            },
+          })
+        : null;
+
+      if (existingMh) {
+        appliedMenuHarianId = existingMh.id;
+        await this.prisma.menuHarian.update({
+          where: { id: existingMh.id },
+          data: { status: StatusMenuHarian.disetujui },
+        });
+        await this.prisma.menuHarianItem.upsert({
+          where: {
+            menuHarianId_menuId: {
+              menuHarianId: existingMh.id,
+              menuId: targetMenuId,
+            },
+          },
+          create: {
+            menuHarianId: existingMh.id,
+            menuId: targetMenuId,
+            targetPorsi,
+            alasan: `Diterapkan dari rencana Agen AI (${runId.slice(0, 8)})`,
+          },
+          update: {
+            targetPorsi,
+          },
+        });
+      } else {
+        const createdMh = await this.prisma.menuHarian.create({
+          data: {
+            warungId: effectiveWarungId,
+            tanggal: tanggalDate,
+            status: StatusMenuHarian.disetujui,
+            alasanStrategi: `Rencana Agen AI diterapkan (${runId.slice(0, 8)})`,
+            items: {
+              create: [
+                {
+                  menuId: targetMenuId,
+                  targetPorsi,
+                  alasan: `Diterapkan dari rencana Agen AI (${runId.slice(0, 8)})`,
+                },
+              ],
+            },
+          },
+        });
+        appliedMenuHarianId = createdMh.id;
+      }
+    }
+
+    const appliedPayload = {
+      runId,
+      menuHarianId: appliedMenuHarianId,
+      menuIds: appliedMenuIds,
+      namaMenu: appliedMenuName,
+      tanggal: targetTanggal,
+      targetPorsi,
+      hppPerPorsiRp,
+      hargaJualRp: hargaJualFinal,
+      diterapkanPada: new Date().toISOString(),
+    };
+
+    if (this.runEventService) {
+      try {
+        await this.runEventService.emit(runId, 'plan.diterapkan', appliedPayload);
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return {
+      ...appliedPayload,
+      siapEvaluasi: true,
+    };
   }
 
   recordRejectedPayloadHash(payloadHash: string): void {
@@ -609,4 +1401,18 @@ export class AgentService {
       `Jenis approval '${approval.jenis}' tidak dikenal`,
     );
   }
+}
+
+function extractDishNameFromTujuan(tujuan: string): string | null {
+  const cleaned = tujuan
+    .replace(
+      /\b(bantu\s+|tolong\s+|susun(kan)?|buat(kan)?|rencana(kan)?|menu|jualan|besok|hari\s+ini|di\s+warung|warung|cek\s+stok|cari(\s+referensi)?\s+foto(nya)?|dan|untuk)\b/gi,
+      ' ',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length >= 3 && cleaned.length <= 80) {
+    return cleaned;
+  }
+  return null;
 }

@@ -5,6 +5,8 @@ export const mulaiEvaluasiSchema = z.object({
   pemicu: z.enum(['MANUAL', 'AKHIR_HARI', 'SETELAH_NOTA']).default('MANUAL'),
   tipeHari: z.enum(['KERJA', 'AKHIR_PEKAN', 'LIBUR']).optional(),
   modeDemo: z.boolean().optional(),
+  sourceAgentRunId: z.string().uuid().optional(),
+  catatanPemilik: z.string().trim().max(400).optional(),
 });
 
 export type MulaiEvaluasiDto = z.infer<typeof mulaiEvaluasiSchema>;

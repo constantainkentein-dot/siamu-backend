@@ -28,7 +28,12 @@ export type KodePertanyaan =
   | 'KENDALA_TAMBAH'
   | 'TARGET_PORSI'
   | 'TAKARAN_BAHAN'
-  | 'CATATAN';
+  | 'CATATAN'
+  | 'FOKUS_MENU'
+  | 'MODAL_PER_PORSI'
+  | 'BAHAN_UTAMA'
+  | 'TARGET_MARGIN'
+  | 'HARGA_BAHAN_BELI';
 
 export type PeranPenjawab = 'SEMUA' | 'PEMILIK';
 

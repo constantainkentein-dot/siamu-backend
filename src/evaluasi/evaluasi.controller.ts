@@ -89,6 +89,25 @@ export class EvaluasiController {
     });
   }
 
+  @Get('evaluasi/kandidat-agent')
+  @ApiOperation({
+    summary: 'Daftar rencana menu dari log Agen AI (yang sudah diterapkan / siap dievaluasi)',
+  })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 15 })
+  @ApiResponse({
+    status: 200,
+    description: 'Daftar kandidat rencana Agen AI beserta status penerapan & evaluasinya',
+  })
+  listAgentCandidates(
+    @Query('limit') limit: string | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.evaluasiService.listAgentPlanCandidates(
+      user.warungId ?? null,
+      limit ? Number(limit) : 15,
+    );
+  }
+
   @Get('evaluasi/sesi/:sesiId')
   @ApiOperation({ summary: 'Ambil sesi kuesioner evaluasi (terfilter sesuai peran)' })
   @ApiParam({ name: 'sesiId', format: 'uuid' })

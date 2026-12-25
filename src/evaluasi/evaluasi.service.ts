@@ -103,7 +103,9 @@ export class EvaluasiService {
     const activeRun = await this.prisma.agentRun.findFirst({
       where: {
         ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
-        status: { in: ['berjalan', 'BERJALAN', 'MENUNGGU_JAWABAN'] },
+        status: {
+          in: ['berjalan', 'menunggu_jawaban', 'BERJALAN', 'MENUNGGU_JAWABAN'],
+        },
       },
       select: { id: true },
     });
@@ -165,8 +167,20 @@ export class EvaluasiService {
         runId: agentRunId,
         mulai: new Date().toISOString(),
         simulasi: isDemo,
+        ...(dto.sourceAgentRunId
+          ? { sourceAgentRunId: dto.sourceAgentRunId }
+          : {}),
+        ...(dto.catatanPemilik
+          ? { catatanPemilik: dto.catatanPemilik }
+          : {}),
       });
     }
+
+    const sourceAgentPlans = await this.resolveMenuPlansFromAgentRun({
+      sourceAgentRunId: dto.sourceAgentRunId,
+      tanggal: dto.tanggal,
+      warungId: effectiveWarungId,
+    });
 
     const mh = await this.prisma.menuHarian.findFirst({
       where: {
@@ -177,24 +191,26 @@ export class EvaluasiService {
     });
 
     const menuPlans =
-      mh && mh.items.length > 0
-        ? mh.items.map((i) => ({
-            menu: i.menu,
-            disiapkan: i.targetPorsi,
-          }))
-        : (
-            await this.prisma.menu.findMany({
-              where: {
-                aktif: true,
-                ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
-              },
-              orderBy: { nama: 'asc' },
-              take: 5,
-            })
-          ).map((m) => ({
-            menu: m,
-            disiapkan: m.targetPorsiBerikut ?? m.jumlahPorsiResep,
-          }));
+      sourceAgentPlans.length > 0
+        ? sourceAgentPlans
+        : mh && mh.items.length > 0
+          ? mh.items.map((i) => ({
+              menu: i.menu,
+              disiapkan: i.targetPorsi,
+            }))
+          : (
+              await this.prisma.menu.findMany({
+                where: {
+                  aktif: true,
+                  ...(effectiveWarungId ? { warungId: effectiveWarungId } : {}),
+                },
+                orderBy: { nama: 'asc' },
+                take: 5,
+              })
+            ).map((m) => ({
+              menu: m,
+              disiapkan: m.targetPorsiBerikut ?? m.jumlahPorsiResep,
+            }));
 
     const evaluasi = await this.prisma.evaluasiHarian.upsert({
       where: {
@@ -248,6 +264,7 @@ export class EvaluasiService {
           porsiSisa: plan.disiapkan,
           sellThroughPersen: 0,
           kehabisan: false,
+          pemintaTakTerlayani: 0,
         },
         update: {},
       });
@@ -293,6 +310,7 @@ export class EvaluasiService {
           ronde: 1,
           gaps: chosenGaps,
           ctx,
+          catatanKonteks: dto.catatanPemilik ? [dto.catatanPemilik] : undefined,
           modeDemo: dto.modeDemo,
         });
         proposedQuestions = res.questions as unknown as PertanyaanItem[];
@@ -1583,5 +1601,195 @@ export class EvaluasiService {
     jamTutup: string,
   ): number {
     return computeSellOutSpeedPure(jamHabis, jamBuka, jamTutup);
+  }
+
+  async listAgentPlanCandidates(warungId: string | null, limit = 15) {
+    if (!this.prisma.agentRun?.findMany) {
+      return [];
+    }
+
+    const runs = await this.prisma.agentRun.findMany({
+      where: {
+        tujuan: 'SUSUN_MENU',
+        status: { in: ['selesai', 'menunggu_approval'] },
+        ...(warungId ? { warungId } : {}),
+      },
+      orderBy: { mulai: 'desc' },
+      take: Math.min(Math.max(limit, 1), 50),
+      include: {
+        events: {
+          where: {
+            event: { in: ['run.mulai', 'run.akhir', 'plan.diterapkan'] },
+          },
+          orderBy: { seq: 'desc' },
+        },
+        toolCalls: {
+          where: {
+            namaTool: {
+              in: [
+                'hitung_hpp_perencanaan',
+                'buat_draf_resep',
+                'simpan_rencana_menu',
+              ],
+            },
+            status: 'sukses',
+          },
+          orderBy: { dibuatPada: 'desc' },
+          take: 5,
+        },
+      },
+    });
+
+    const evals = this.prisma.evaluasiHarian?.findMany
+      ? await this.prisma.evaluasiHarian
+          .findMany({
+            where: warungId ? { warungId } : undefined,
+            orderBy: { dibuatPada: 'desc' },
+            take: 30,
+            select: { id: true, tanggal: true, status: true, runId: true },
+          })
+          .catch(() => [])
+      : [];
+
+    const evalByDate = new Map(
+      evals.map((e) => [formatDateOnly(e.tanggal), e]),
+    );
+
+    return runs.map((r) => {
+      const appliedEv = r.events.find((e) => e.event === 'plan.diterapkan');
+      const endEv = r.events.find((e) => e.event === 'run.akhir');
+      const startEv = r.events.find((e) => e.event === 'run.mulai');
+      const appliedData = (appliedEv?.data ?? {}) as Record<string, unknown>;
+      const endData = (endEv?.data ?? {}) as Record<string, unknown>;
+      const startData = (startEv?.data ?? {}) as Record<string, unknown>;
+      const hppData = (endData.hppPerencanaan ??
+        r.toolCalls.find((tc) => tc.namaTool === 'hitung_hpp_perencanaan')
+          ?.output ??
+        {}) as Record<string, unknown>;
+
+      const tanggal =
+        (appliedData.tanggal as string | undefined) ??
+        (endData.tanggal as string | undefined) ??
+        (startData.tanggal as string | undefined) ??
+        formatDateOnly(r.mulai);
+
+      const linkedEval = evalByDate.get(tanggal);
+
+      return {
+        runId: r.id,
+        tanggal,
+        namaMenu:
+          (appliedData.namaMenu as string | undefined) ??
+          (hppData.namaMenu as string | undefined) ??
+          r.pemicu,
+        targetPorsi:
+          (appliedData.targetPorsi as number | undefined) ??
+          (hppData.targetPorsi as number | undefined) ??
+          (startData.targetPorsi as number | undefined) ??
+          null,
+        hppPerPorsiRp:
+          (appliedData.hppPerPorsiRp as number | undefined) ??
+          (hppData.hppPerPorsiRp as number | undefined) ??
+          null,
+        hargaJualRp:
+          (appliedData.hargaJualRp as number | undefined) ??
+          (hppData.hargaJualDipakaiRp as number | undefined) ??
+          null,
+        sudahDiterapkan: Boolean(appliedEv),
+        menuHarianId: (appliedData.menuHarianId as string | undefined) ?? null,
+        menuIds: Array.isArray(appliedData.menuIds)
+          ? (appliedData.menuIds as string[])
+          : typeof hppData.menuId === 'string'
+            ? [hppData.menuId]
+            : [],
+        sudahDievaluasi: Boolean(linkedEval),
+        evaluasiId: linkedEval?.id ?? null,
+        statusEvaluasi: linkedEval?.status ?? null,
+        mulai: r.mulai.toISOString(),
+      };
+    });
+  }
+
+  private async resolveMenuPlansFromAgentRun(params: {
+    sourceAgentRunId?: string;
+    tanggal: string;
+    warungId: string | null;
+  }) {
+    if (!params.sourceAgentRunId || !this.prisma.agentRun?.findUnique) {
+      return [];
+    }
+
+    const run = await this.prisma.agentRun.findUnique({
+      where: { id: params.sourceAgentRunId },
+      include: {
+        events: {
+          where: {
+            event: { in: ['plan.diterapkan', 'run.akhir', 'run.mulai'] },
+          },
+          orderBy: { seq: 'desc' },
+        },
+      },
+    });
+
+    if (!run) {
+      throw new DomainException(
+        'NOT_FOUND',
+        'Log agent run sumber rencana tidak ditemukan',
+      );
+    }
+    if (run.warungId && params.warungId && run.warungId !== params.warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Akses ditolak: log agent run bukan milik warung Anda',
+      );
+    }
+
+    const appliedEv = run.events.find((e) => e.event === 'plan.diterapkan');
+    const endEv = run.events.find((e) => e.event === 'run.akhir');
+    const appliedData = (appliedEv?.data ?? {}) as Record<string, unknown>;
+    const endData = (endEv?.data ?? {}) as Record<string, unknown>;
+    const hppData = (endData.hppPerencanaan ?? {}) as Record<string, unknown>;
+
+    const mhId = appliedData.menuHarianId as string | undefined;
+    if (mhId && this.prisma.menuHarian?.findUnique) {
+      const mh = await this.prisma.menuHarian
+        .findUnique({
+          where: { id: mhId },
+          include: { items: { include: { menu: true } } },
+        })
+        .catch(() => null);
+      if (mh && mh.items.length > 0) {
+        return mh.items.map((i) => ({
+          menu: i.menu,
+          disiapkan: i.targetPorsi,
+        }));
+      }
+    }
+
+    const menuIds = Array.isArray(appliedData.menuIds)
+      ? (appliedData.menuIds as string[])
+      : typeof hppData.menuId === 'string'
+        ? [hppData.menuId]
+        : [];
+    const targetPorsi =
+      (appliedData.targetPorsi as number | undefined) ??
+      (hppData.targetPorsi as number | undefined) ??
+      20;
+
+    if (menuIds.length > 0 && this.prisma.menu?.findMany) {
+      const menus = await this.prisma.menu
+        .findMany({
+          where: { id: { in: menuIds } },
+        })
+        .catch(() => []);
+      if (menus.length > 0) {
+        return menus.map((m) => ({
+          menu: m,
+          disiapkan: m.targetPorsiBerikut ?? targetPorsi,
+        }));
+      }
+    }
+
+    return [];
   }
 }

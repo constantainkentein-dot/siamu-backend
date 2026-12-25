@@ -22,6 +22,11 @@ export const KODE_PERTANYAAN = [
   'TARGET_PORSI',
   'TAKARAN_BAHAN',
   'CATATAN',
+  'FOKUS_MENU',
+  'MODAL_PER_PORSI',
+  'BAHAN_UTAMA',
+  'TARGET_MARGIN',
+  'HARGA_BAHAN_BELI',
 ] as const;
 
 export type KodePertanyaanType = (typeof KODE_PERTANYAAN)[number];

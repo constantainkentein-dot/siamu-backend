@@ -181,4 +181,23 @@ export const TOOL_REGISTRY: Record<string, ToolPolicyMetadata> = {
     category: 'research',
     description: 'Mencari foto makanan nyata dari Wikipedia/Wikimedia Commons untuk menu dan riset web',
   },
+  tanya_pemilik_rencana: {
+    id: 'tanya_pemilik_rencana',
+    risk: 'R1',
+    category: 'menu',
+    requiresValidator: 'pertanyaan',
+    description: 'Mengajukan pertanyaan terstruktur warung (menu, porsi, modal per porsi, bahan, margin) dan menjeda run',
+  },
+  hitung_hpp_perencanaan: {
+    id: 'hitung_hpp_perencanaan',
+    risk: 'R0',
+    category: 'hpp',
+    description: 'Menghitung HPP perencanaan & margin deterministik dari stok DB dan/atau modal perkiraan pemilik',
+  },
+  buat_draf_resep: {
+    id: 'buat_draf_resep',
+    risk: 'R1',
+    category: 'recipe',
+    description: 'Menyusun draf resep terstruktur (komposisi, langkah masak, foto referensi) berdasarkan stok FEFO/tema',
+  },
 };

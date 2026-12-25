@@ -59,6 +59,11 @@ export const KATALOG_PERTANYAAN: Record<KodePertanyaan, CatalogRule> = {
   TARGET_PORSI: { kode: 'TARGET_PORSI', tipe: 'ANGKA', peran: 'PEMILIK' },
   TAKARAN_BAHAN: { kode: 'TAKARAN_BAHAN', tipe: 'ANGKA', peran: 'PEMILIK' },
   CATATAN: { kode: 'CATATAN', tipe: 'TEKS_PENDEK', peran: 'SEMUA' },
+  FOKUS_MENU: { kode: 'FOKUS_MENU', tipe: 'PILIHAN_TUNGGAL', peran: 'PEMILIK' },
+  MODAL_PER_PORSI: { kode: 'MODAL_PER_PORSI', tipe: 'ANGKA', peran: 'PEMILIK' },
+  BAHAN_UTAMA: { kode: 'BAHAN_UTAMA', tipe: 'PILIHAN_GANDA', peran: 'PEMILIK' },
+  TARGET_MARGIN: { kode: 'TARGET_MARGIN', tipe: 'ANGKA', peran: 'PEMILIK' },
+  HARGA_BAHAN_BELI: { kode: 'HARGA_BAHAN_BELI', tipe: 'ANGKA', peran: 'PEMILIK' },
 };
 
 export interface EvaluationGap {
