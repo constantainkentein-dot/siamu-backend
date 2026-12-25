@@ -123,7 +123,7 @@ describe('RecipeCreativeService', () => {
     const FAKE_BAHAN_ID = '99999999-9999-4999-8999-999999999999';
     const mockModel = new MastraLanguageModelV2Mock({
       provider: 'google',
-      modelId: 'gemini-2.5-flash',
+      modelId: 'gemini-3.5-flash',
       doGenerate: async () => ({
         content: [
           {

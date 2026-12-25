@@ -57,6 +57,7 @@ describe('web-research.tools', () => {
     expect(result.model).toBe('demo-replay');
     expect(result.dataTersanitasi).toContain('<untrusted_data origin="web_search"');
     expect(result.sumber.length).toBeGreaterThan(0);
+    expect(result.gambar.length).toBeGreaterThan(0);
 
     const fetched = await fetchPublicWebPage({
       url: 'https://panelhargapangan.badanpangan.go.id/',
@@ -66,8 +67,12 @@ describe('web-research.tools', () => {
     expect(fetched.dataTersanitasi).toContain('<untrusted_data origin="web_page"');
   });
 
-  it('exposes riset_web and baca_halaman_web tools compatible with TOOL_REGISTRY', () => {
+  it('exposes riset_web, baca_halaman_web, and cari_gambar_makanan tools compatible with TOOL_REGISTRY', () => {
     const tools = createWebResearchTools();
-    expect(Object.keys(tools)).toEqual(['riset_web', 'baca_halaman_web']);
+    expect(Object.keys(tools)).toEqual([
+      'riset_web',
+      'baca_halaman_web',
+      'cari_gambar_makanan',
+    ]);
   });
 });

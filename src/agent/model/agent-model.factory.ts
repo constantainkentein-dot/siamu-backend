@@ -49,11 +49,31 @@ const DEPRECATED_GOOGLE_MODEL_MAP: Record<string, string> = {
   'gemini-2.5-flash': 'google/gemini-3.5-flash',
   'google/gemini-2.5-flash-lite': 'google/gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite': 'google/gemini-3.5-flash-lite',
+  'google/gemini-2.5-pro': 'google/gemini-3.5-flash',
+  'gemini-2.5-pro': 'google/gemini-3.5-flash',
+  'google/gemini-2.0-flash': 'google/gemini-3.5-flash',
+  'gemini-2.0-flash': 'google/gemini-3.5-flash',
+  'google/gemini-2.0-flash-lite': 'google/gemini-3.5-flash-lite',
+  'gemini-2.0-flash-lite': 'google/gemini-3.5-flash-lite',
+};
+
+const DEPRECATED_GOOGLE_IMAGE_MODEL_MAP: Record<string, string> = {
+  'gemini-2.5-flash-image': DEFAULT_IMAGE_GEN_MODEL,
+  'gemini-2.5-flash-preview-image': DEFAULT_IMAGE_GEN_MODEL,
 };
 
 export function normalizeGoogleModelId(modelId: string): string {
   const trimmed = modelId.trim();
   return DEPRECATED_GOOGLE_MODEL_MAP[trimmed] ?? trimmed;
+}
+
+export function normalizeGoogleRestModelId(modelId: string): string {
+  return normalizeGoogleModelId(modelId).replace(/^google\//, '');
+}
+
+export function normalizeGoogleImageModelId(modelId: string): string {
+  const trimmed = modelId.trim().replace(/^google\//, '');
+  return DEPRECATED_GOOGLE_IMAGE_MODEL_MAP[trimmed] ?? trimmed;
 }
 
 export function resolveAgentModelId(tier: AgentModelTier = 'default'): string {

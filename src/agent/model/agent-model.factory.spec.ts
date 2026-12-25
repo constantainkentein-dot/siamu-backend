@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_AGENT_MODEL,
   DEFAULT_CREATIVE_MODEL,
+  DEFAULT_IMAGE_GEN_MODEL,
   getGoogleApiKey,
   hasConfiguredLlmCredentials,
+  normalizeGoogleImageModelId,
+  normalizeGoogleRestModelId,
   resolveAgentModel,
   resolveAgentModelLabel,
 } from './agent-model.factory.js';
@@ -73,17 +76,17 @@ describe('agent-model.factory', () => {
     clearAllModelEnv();
     process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'goog-key';
     process.env.AGENT_MODEL = 'google/gemini-3.5-flash-lite';
-    process.env.AGENT_MODEL_CREATIVE = 'google/gemini-2.5-pro';
+    process.env.AGENT_MODEL_CREATIVE = 'google/gemini-3.1-pro-preview';
 
     expect(resolveAgentModel('default')).toEqual({
       id: 'google/gemini-3.5-flash-lite',
       apiKey: 'goog-key',
     });
     expect(resolveAgentModel('creative')).toEqual({
-      id: 'google/gemini-2.5-pro',
+      id: 'google/gemini-3.1-pro-preview',
       apiKey: 'goog-key',
     });
-    expect(resolveAgentModelLabel('creative')).toBe('google/gemini-2.5-pro');
+    expect(resolveAgentModelLabel('creative')).toBe('google/gemini-3.1-pro-preview');
   });
 
   it('supports official custom OpenAI-compatible URL + API key routing', () => {
@@ -91,23 +94,23 @@ describe('agent-model.factory', () => {
     process.env.LLM_BASE_URL = 'https://openrouter.ai/api/v1';
     process.env.LLM_API_KEY = 'sk-or-test';
     process.env.LLM_PROVIDER_ID = 'openrouter';
-    process.env.LLM_MODEL = 'google/gemini-2.5-flash';
-    process.env.LLM_MODEL_CREATIVE = 'google/gemini-2.5-pro';
+    process.env.LLM_MODEL = 'google/gemini-3.5-flash';
+    process.env.LLM_MODEL_CREATIVE = 'google/gemini-3.1-pro-preview';
 
     expect(hasConfiguredLlmCredentials()).toBe(true);
     expect(resolveAgentModel('default')).toEqual({
-      id: 'google/gemini-2.5-flash',
+      id: 'google/gemini-3.5-flash',
       url: 'https://openrouter.ai/api/v1',
       apiKey: 'sk-or-test',
     });
     expect(resolveAgentModel('creative')).toEqual({
-      id: 'google/gemini-2.5-pro',
+      id: 'google/gemini-3.1-pro-preview',
       url: 'https://openrouter.ai/api/v1',
       apiKey: 'sk-or-test',
     });
   });
 
-  it('auto-remaps deprecated google/gemini-2.5-flash env values to google/gemini-3.5-flash', () => {
+  it('auto-remaps all retired gemini-2.5/2.0 models across agent, REST, and image helpers', () => {
     clearAllModelEnv();
     process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'goog-key';
     process.env.AGENT_MODEL = 'google/gemini-2.5-flash-lite';
@@ -122,5 +125,14 @@ describe('agent-model.factory', () => {
       apiKey: 'goog-key',
     });
     expect(resolveAgentModelLabel('creative')).toBe('google/gemini-3.5-flash');
+
+    process.env.AGENT_MODEL_CREATIVE = 'google/gemini-2.5-pro';
+    expect(resolveAgentModelLabel('creative')).toBe('google/gemini-3.5-flash');
+
+    expect(normalizeGoogleRestModelId('gemini-2.5-flash')).toBe('gemini-3.5-flash');
+    expect(normalizeGoogleRestModelId('google/gemini-2.5-pro')).toBe('gemini-3.5-flash');
+    expect(normalizeGoogleImageModelId('gemini-2.5-flash-image')).toBe(
+      DEFAULT_IMAGE_GEN_MODEL,
+    );
   });
 });

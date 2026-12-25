@@ -25,6 +25,7 @@ import {
 } from './agent.context.js';
 import { createMenuPlannerAgent } from './agents/menu.planner.agent.js';
 import { AgentMemoryService } from './memory/agent-memory.service.js';
+import { normalizeGoogleRestModelId } from './model/agent-model.factory.js';
 import { CostGuardService } from './policies/cost-guard.service.js';
 import { PolicyEngineService } from './policies/policy-engine.service.js';
 import { createApprovalTools } from './tools/approval.tools.js';
@@ -469,10 +470,9 @@ export class AgentService {
 
     if (apiKey) {
       const configuredVisionModel = process.env.GEMINI_MODEL?.trim();
-      const model =
-        !configuredVisionModel || configuredVisionModel === 'gemini-2.5-flash'
-          ? 'gemini-3.5-flash'
-          : configuredVisionModel;
+      const model = normalizeGoogleRestModelId(
+        configuredVisionModel || 'gemini-3.5-flash',
+      );
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const resp = await fetch(url, {
         method: 'POST',

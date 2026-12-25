@@ -63,6 +63,8 @@ export const generateMenuPhotoSchema = z.object({
     .enum(['warung_modern', 'studio_cerah', 'flat_lay'])
     .default('warung_modern'),
   catatanVisual: z.string().trim().max(160).optional(),
+  selectedImageUrl: z.string().trim().url().optional(),
+  queryGambar: z.string().trim().max(120).optional(),
   async: z.boolean().default(false),
   modeDemo: z.boolean().default(false),
 });

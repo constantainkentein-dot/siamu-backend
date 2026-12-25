@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Agent, type ToolsInput } from '@mastra/core/agent';
+import { UnicodeNormalizer } from '@mastra/core/processors';
+import { createTool } from '@mastra/core/tools';
 import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
+import { z } from 'zod';
 import { AuthenticatedUser } from '../../auth/types/auth.types.js';
 import { DomainException } from '../../common/exceptions/domain.exception.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
@@ -10,10 +14,23 @@ import {
   neutralizeInjectionText,
 } from '../agent.context.js';
 import {
+  DapurBijakInputGuardProcessor,
+  DapurBijakOutputGuardProcessor,
+} from '../agents/menu.planner.agent.js';
+import {
   DEFAULT_IMAGE_GEN_MODEL,
   getGoogleApiKey,
+  hasConfiguredLlmCredentials,
+  normalizeGoogleImageModelId,
+  pickAgentModel,
+  resolveAgentModelLabel,
 } from '../model/agent-model.factory.js';
 import { CostGuardService } from '../policies/cost-guard.service.js';
+import {
+  downloadPublicImageBuffer,
+  searchFoodImages,
+  type WebImageCandidate,
+} from '../tools/web-image-search.js';
 
 export type MenuPhotoStyle = 'warung_modern' | 'studio_cerah' | 'flat_lay';
 
@@ -25,6 +42,12 @@ export interface GenerateMenuPhotoResult {
   model: string;
   simulasi: boolean;
   async: boolean;
+  sumberFotoUrl?: string | null;
+  judulSumber?: string | null;
+  lisensi?: string | null;
+  kandidatGambar?: WebImageCandidate[];
+  agentQueryUsed?: string | null;
+  agentToolCalled?: boolean;
 }
 
 const CRC_TABLE = (() => {
@@ -136,6 +159,8 @@ export class MenuImageService {
     dto: {
       gayaFoto?: MenuPhotoStyle;
       catatanVisual?: string;
+      selectedImageUrl?: string;
+      queryGambar?: string;
       async?: boolean;
       modeDemo?: boolean;
     },
@@ -184,7 +209,7 @@ export class MenuImageService {
         },
       });
 
-      void this.processMenuPhotoInBackground(menu.id, menu.nama, prompt, isDemo);
+      void this.processMenuPhotoInBackground(menu, dto, prompt, isDemo);
 
       return {
         menuId: menu.id,
@@ -197,11 +222,7 @@ export class MenuImageService {
       };
     }
 
-    const generated = await this.generateImageBuffer(
-      menu.nama,
-      prompt,
-      isDemo,
-    );
+    const generated = await this.resolveOrGeneratePhoto(menu, dto, prompt, isDemo);
     const uploaded = await this.storageService.uploadMenuImage({
       buffer: generated.buffer,
       mimetype: generated.mimetype,
@@ -224,18 +245,34 @@ export class MenuImageService {
       model: generated.model,
       simulasi: generated.simulasi,
       async: false,
+      sumberFotoUrl: generated.sumberFotoUrl ?? null,
+      judulSumber: generated.judulSumber ?? null,
+      lisensi: generated.lisensi ?? null,
+      kandidatGambar: generated.kandidatGambar ?? [],
+      agentQueryUsed: generated.agentQueryUsed ?? null,
+      agentToolCalled: generated.agentToolCalled ?? false,
     };
   }
 
   private async processMenuPhotoInBackground(
-    menuId: string,
-    menuName: string,
+    menu: {
+      id: string;
+      nama: string;
+      kategori: string | null;
+      deskripsi: string | null;
+    },
+    dto: {
+      selectedImageUrl?: string;
+      queryGambar?: string;
+      catatanVisual?: string;
+    },
     prompt: string,
     isDemo: boolean,
   ): Promise<void> {
     try {
-      const generated = await this.generateImageBuffer(
-        menuName,
+      const generated = await this.resolveOrGeneratePhoto(
+        menu,
+        dto,
         prompt,
         isDemo,
       );
@@ -245,7 +282,7 @@ export class MenuImageService {
       });
 
       await this.prisma.menu.update({
-        where: { id: menuId },
+        where: { id: menu.id },
         data: {
           fotoUrl: uploaded.url,
           fotoStatus: 'selesai',
@@ -254,11 +291,11 @@ export class MenuImageService {
       });
     } catch (err) {
       this.logger.warn(
-        `Async menu photo generation failed for menuId=${menuId}: ${err instanceof Error ? err.message : String(err)}`,
+        `Async menu photo resolution failed for menuId=${menu.id}: ${err instanceof Error ? err.message : String(err)}`,
       );
       try {
         await this.prisma.menu.update({
-          where: { id: menuId },
+          where: { id: menu.id },
           data: {
             fotoStatus: 'gagal',
             version: { increment: 1 },
@@ -270,9 +307,289 @@ export class MenuImageService {
     }
   }
 
+  private async resolveOrGeneratePhoto(
+    menu: {
+      id: string;
+      nama: string;
+      kategori: string | null;
+      deskripsi: string | null;
+    },
+    dto: {
+      selectedImageUrl?: string;
+      queryGambar?: string;
+    },
+    prompt: string,
+    isDemo: boolean,
+  ): Promise<{
+    buffer: Buffer;
+    mimetype: string;
+    model: string;
+    simulasi: boolean;
+    sumberFotoUrl?: string | null;
+    judulSumber?: string | null;
+    lisensi?: string | null;
+    kandidatGambar?: WebImageCandidate[];
+    agentQueryUsed?: string | null;
+    agentToolCalled?: boolean;
+  }> {
+    const driver = process.env.IMAGE_GEN_DRIVER?.trim() || 'web_search';
+    if (driver !== 'web_search' && !dto.selectedImageUrl) {
+      return this.generateImageBuffer(menu.nama, prompt, isDemo);
+    }
+
+    const killSwitch = await this.costGuard.isKillSwitchEnabled();
+
+    if (dto.selectedImageUrl) {
+      const downloaded = await downloadPublicImageBuffer(dto.selectedImageUrl);
+      return {
+        buffer: downloaded.buffer,
+        mimetype: downloaded.mimetype,
+        model: 'web-image-selected',
+        simulasi: false,
+        sumberFotoUrl: downloaded.finalUrl,
+        judulSumber: menu.nama,
+        lisensi: 'Dipilih dari hasil pencarian web',
+        kandidatGambar: [
+          {
+            judul: menu.nama,
+            imageUrl: downloaded.finalUrl,
+            thumbnailUrl: downloaded.finalUrl,
+            sumberUrl: downloaded.finalUrl,
+            provider: 'wikipedia_id',
+          },
+        ],
+        agentQueryUsed: dto.queryGambar ?? menu.nama,
+        agentToolCalled: false,
+      };
+    }
+
+    if (isDemo || killSwitch) {
+      const demoCandidates = await searchFoodImages(
+        dto.queryGambar || menu.nama,
+        { limit: 3, modeDemo: true },
+      );
+      return {
+        buffer: buildDeterministicPlaceholderPng(menu.nama),
+        mimetype: 'image/png',
+        model: isDemo ? 'demo-placeholder' : 'kill-switch-placeholder',
+        simulasi: true,
+        sumberFotoUrl: demoCandidates[0]?.sumberUrl ?? null,
+        judulSumber: demoCandidates[0]?.judul ?? menu.nama,
+        lisensi: demoCandidates[0]?.lisensi ?? 'Simulasi',
+        kandidatGambar: demoCandidates,
+        agentQueryUsed: dto.queryGambar || menu.nama,
+        agentToolCalled: false,
+      };
+    }
+
+    const { candidates, selectedIndex, queryUsed, toolCalled, modelUsed } =
+      await this.curateFoodPhotoViaMastraAgent(
+        menu.nama,
+        menu.kategori,
+        dto.queryGambar,
+      );
+
+    const orderedCandidates =
+      selectedIndex >= 0 && selectedIndex < candidates.length
+        ? [
+            candidates[selectedIndex],
+            ...candidates.filter((_, idx) => idx !== selectedIndex),
+          ]
+        : candidates;
+
+    for (const candidate of orderedCandidates) {
+      try {
+        const downloaded = await downloadPublicImageBuffer(candidate.imageUrl);
+        return {
+          buffer: downloaded.buffer,
+          mimetype: downloaded.mimetype,
+          model: modelUsed,
+          simulasi: false,
+          sumberFotoUrl: candidate.sumberUrl,
+          judulSumber: candidate.judul,
+          lisensi: candidate.lisensi ?? candidate.provider,
+          kandidatGambar: orderedCandidates,
+          agentQueryUsed: queryUsed,
+          agentToolCalled: toolCalled,
+        };
+      } catch (err) {
+        this.logger.warn(
+          `Skipped candidate image ${candidate.imageUrl}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    return {
+      buffer: buildDeterministicPlaceholderPng(menu.nama),
+      mimetype: 'image/png',
+      model: `${modelUsed} (placeholder-fallback)`,
+      simulasi: true,
+      sumberFotoUrl: null,
+      judulSumber: menu.nama,
+      lisensi: 'Fallback Placeholder',
+      kandidatGambar: orderedCandidates,
+      agentQueryUsed: queryUsed,
+      agentToolCalled: toolCalled,
+    };
+  }
+
+  private async curateFoodPhotoViaMastraAgent(
+    namaMenu: string,
+    kategori: string | null,
+    customQuery?: string,
+  ): Promise<{
+    candidates: WebImageCandidate[];
+    selectedIndex: number;
+    queryUsed: string;
+    toolCalled: boolean;
+    modelUsed: string;
+  }> {
+    const initialQuery = customQuery?.trim() || namaMenu;
+
+    if (!hasConfiguredLlmCredentials()) {
+      const fallback = await searchFoodImages(initialQuery, { limit: 5 });
+      return {
+        candidates: fallback,
+        selectedIndex: 0,
+        queryUsed: initialQuery,
+        toolCalled: false,
+        modelUsed: 'web-image-search',
+      };
+    }
+
+    const capturedCandidates: WebImageCandidate[] = [];
+    const seenUrls = new Set<string>();
+    let lastQueryUsed = initialQuery;
+    let toolCalled = false;
+
+    const cariGambarTool = createTool({
+      id: 'cari_gambar_makanan',
+      description:
+        'Mencari foto makanan nyata dari Wikipedia Indonesia / Wikimedia Commons berdasarkan kata kunci masakan Indonesia.',
+      inputSchema: z.object({
+        query: z.string().trim().min(2).max(120),
+        limit: z.number().int().min(1).max(6).optional().default(5),
+      }),
+      execute: async (input) => {
+        toolCalled = true;
+        lastQueryUsed = input.query;
+        const found = await searchFoodImages(input.query, {
+          limit: input.limit ?? 5,
+        });
+        for (const item of found) {
+          if (!seenUrls.has(item.imageUrl)) {
+            seenUrls.add(item.imageUrl);
+            capturedCandidates.push(item);
+          }
+        }
+        return {
+          jumlah: found.length,
+          kandidat: found.map((c, idx) => ({
+            index: idx,
+            judul: c.judul,
+            provider: c.provider,
+            sumberUrl: c.sumberUrl,
+          })),
+        };
+      },
+    });
+
+    const model = pickAgentModel('default');
+    const modelLabel = resolveAgentModelLabel('default', model);
+
+    try {
+      const agent = new Agent({
+        id: 'menu-photo-curator-agent',
+        name: 'Agen Kurator Foto Menu DapurBijak',
+        instructions: [
+          'Anda bertugas mencari foto makanan asli untuk buku menu warung makan Indonesia.',
+          'WAJIB memanggil tool `cari_gambar_makanan` minimal 1 kali menggunakan kata kunci masakan Indonesia yang bersih dan umum (misalnya "Ayam geprek", "Soto ayam", "Tahu telur").',
+          'Setelah mendapat daftar kandidat, pilih index kandidat terbaik yang paling cocok dengan menu (jika kurang cocok, coba cari sekali lagi dengan kata kunci lebih umum).',
+          'Jawab HANYA dengan JSON: { "selectedIndex": number, "alasan": string }.',
+        ].join(' '),
+        model,
+        tools: { cari_gambar_makanan: cariGambarTool } as ToolsInput,
+        inputProcessors: [
+          new UnicodeNormalizer({
+            stripControlChars: true,
+            collapseWhitespace: true,
+          }),
+          new DapurBijakInputGuardProcessor(),
+        ],
+        outputProcessors: [new DapurBijakOutputGuardProcessor()],
+        defaultOptions: { maxSteps: 4 },
+      });
+
+      const res = await agent.generate(
+        [
+          `Nama menu: "${namaMenu}"${kategori ? ` (${kategori})` : ''}.`,
+          customQuery ? `Petunjuk pencarian: "${customQuery}"` : '',
+          'Cari dan pilih 1 foto terbaik melalui `cari_gambar_makanan`.',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+
+      let selectedIndex = 0;
+      try {
+        const fenced = res.text.match(/\{[\s\S]*\}/);
+        if (fenced) {
+          const parsed = JSON.parse(fenced[0]) as { selectedIndex?: unknown };
+          if (
+            typeof parsed.selectedIndex === 'number' &&
+            Number.isInteger(parsed.selectedIndex) &&
+            parsed.selectedIndex >= 0 &&
+            parsed.selectedIndex < capturedCandidates.length
+          ) {
+            selectedIndex = parsed.selectedIndex;
+          }
+        }
+      } catch {
+        selectedIndex = 0;
+      }
+
+      if (capturedCandidates.length === 0) {
+        const fallback = await searchFoodImages(initialQuery, { limit: 5 });
+        return {
+          candidates: fallback,
+          selectedIndex: 0,
+          queryUsed: lastQueryUsed,
+          toolCalled,
+          modelUsed: `web-search (${modelLabel})`,
+        };
+      }
+
+      return {
+        candidates: capturedCandidates,
+        selectedIndex,
+        queryUsed: lastQueryUsed,
+        toolCalled,
+        modelUsed: `web-search (${modelLabel})`,
+      };
+    } catch (err) {
+      this.logger.warn(
+        `Photo curator Mastra agent fallback: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      const candidates =
+        capturedCandidates.length > 0
+          ? capturedCandidates
+          : await searchFoodImages(initialQuery, { limit: 5 });
+      return {
+        candidates,
+        selectedIndex: 0,
+        queryUsed: lastQueryUsed,
+        toolCalled,
+        modelUsed: 'web-image-search (fallback)',
+      };
+    }
+  }
+
   private resolveExpectedImageModelLabel(isDemo: boolean): string {
     if (isDemo) return 'demo-placeholder';
-    const driver = process.env.IMAGE_GEN_DRIVER?.trim() || 'gemini';
+    const driver = process.env.IMAGE_GEN_DRIVER?.trim() || 'web_search';
+    if (driver === 'web_search') {
+      return `web-search (${resolveAgentModelLabel('default')})`;
+    }
     if (driver === 'openai_compat') {
       return process.env.IMAGE_GEN_MODEL?.trim() || 'gpt-image-1';
     }
@@ -282,7 +599,9 @@ export class MenuImageService {
         ? raw
         : 'black-forest-labs/FLUX.1-schnell';
     }
-    return process.env.IMAGE_GEN_MODEL?.trim() || DEFAULT_IMAGE_GEN_MODEL;
+    return normalizeGoogleImageModelId(
+      process.env.IMAGE_GEN_MODEL?.trim() || DEFAULT_IMAGE_GEN_MODEL,
+    );
   }
 
   private buildFoodPhotoPrompt(params: {
@@ -446,8 +765,9 @@ export class MenuImageService {
       };
     }
 
-    const model =
-      process.env.IMAGE_GEN_MODEL?.trim() || DEFAULT_IMAGE_GEN_MODEL;
+    const model = normalizeGoogleImageModelId(
+      process.env.IMAGE_GEN_MODEL?.trim() || DEFAULT_IMAGE_GEN_MODEL,
+    );
     if (!googleKey) {
       return {
         buffer: buildDeterministicPlaceholderPng(menuName),

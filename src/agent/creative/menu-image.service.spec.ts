@@ -122,6 +122,7 @@ describe('MenuImageService', () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'siamu-img-async-'));
     process.env.UPLOAD_DIR = tmpDir;
     delete process.env.DEMO_MODE;
+    process.env.IMAGE_GEN_DRIVER = 'gemini';
     process.env.GEMINI_API_KEY = 'test-google-key';
 
     const fakePng = buildDeterministicPlaceholderPng('GeminiOutput');
@@ -250,6 +251,84 @@ describe('MenuImageService', () => {
       expect(res.simulasi).toBe(false);
       expect(res.fotoStatus).toBe('selesai');
       expect(state.fotoStatus).toBe('selesai');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses web_search by default to download a real food photo candidate into local PVC storage', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'siamu-img-web-'));
+    process.env.UPLOAD_DIR = tmpDir;
+    delete process.env.DEMO_MODE;
+    delete process.env.IMAGE_GEN_DRIVER;
+    delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+
+    const fakePng = buildDeterministicPlaceholderPng('NasiGorengWeb');
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.includes('id.wikipedia.org')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                '10': {
+                  index: 1,
+                  title: 'Nasi goreng',
+                  fullurl: 'https://id.wikipedia.org/wiki/Nasi_goreng',
+                  thumbnail: {
+                    source: 'https://upload.wikimedia.org/wikipedia/commons/3/3e/Nasi_goreng_kampung.png',
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('Nasi_goreng_kampung.png')) {
+        return {
+          ok: true,
+          url: 'https://upload.wikimedia.org/wikipedia/commons/3/3e/Nasi_goreng_kampung.png',
+          headers: new Headers({ 'content-type': 'image/png' }),
+          arrayBuffer: async () => new Uint8Array(fakePng).buffer,
+        } as unknown as Response;
+      }
+      return new Response(JSON.stringify({ query: { pages: {} } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const storage = new StorageService();
+      const { prisma, costGuard, state } = makeDeps();
+      const service = new MenuImageService(
+        prisma as never,
+        storage,
+        costGuard as never,
+      );
+
+      const res = await service.generateMenuPhoto(
+        MENU_ID,
+        { async: false },
+        USER,
+      );
+
+      expect(res.simulasi).toBe(false);
+      expect(res.fotoStatus).toBe('selesai');
+      expect(res.fotoUrl).toMatch(/^\/api\/v1\/storage\/menu\/\d{4}-\d{2}-\d{2}\/.+\.png$/);
+      expect(res.sumberFotoUrl).toBe('https://id.wikipedia.org/wiki/Nasi_goreng');
+      expect(res.kandidatGambar?.length).toBeGreaterThanOrEqual(1);
+      expect(state.fotoUrl).toBe(res.fotoUrl);
+
+      await expect(
+        service.generateMenuPhoto(
+          MENU_ID,
+          { selectedImageUrl: 'http://127.0.0.1:8080/internal.png', async: false },
+          USER,
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

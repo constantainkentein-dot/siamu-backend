@@ -175,4 +175,10 @@ export const TOOL_REGISTRY: Record<string, ToolPolicyMetadata> = {
     category: 'research',
     description: 'Membaca konten halaman web publik dengan proteksi SSRF dan sanitasi (<untrusted_data>)',
   },
+  cari_gambar_makanan: {
+    id: 'cari_gambar_makanan',
+    risk: 'R0',
+    category: 'research',
+    description: 'Mencari foto makanan nyata dari Wikipedia/Wikimedia Commons untuk menu dan riset web',
+  },
 };

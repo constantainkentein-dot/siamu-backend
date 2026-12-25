@@ -21,6 +21,14 @@ import {
   resolveAgentModelLabel,
 } from '../model/agent-model.factory.js';
 import type { CostGuardService } from '../policies/cost-guard.service.js';
+import { validatePublicWebUrl } from './url-guard.js';
+import {
+  fetchWikipediaIndonesiaSummary,
+  searchFoodImages,
+  type WebImageCandidate,
+} from './web-image-search.js';
+
+export { validatePublicWebUrl };
 
 export type WebResearchFocus =
   | 'harga_pasar'
@@ -39,6 +47,7 @@ export interface WebResearchResult {
   ringkasan: string;
   dataTersanitasi: string;
   sumber: WebSourceItem[];
+  gambar: WebImageCandidate[];
   simulasi: boolean;
   model: string;
 }
@@ -52,101 +61,11 @@ export interface WebPageFetchResult {
   simulasi: boolean;
 }
 
-const PRIVATE_HOSTNAME_PATTERNS = [
-  /^localhost$/i,
-  /\.local$/i,
-  /\.localhost$/i,
-  /\.internal$/i,
-  /\.cluster\.local$/i,
-  /\.svc$/i,
-];
-
-function isPrivateOrReservedIpv4(hostname: string): boolean {
-  const parts = hostname.split('.');
-  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p))) {
-    return false;
-  }
-  const nums = parts.map(Number);
-  if (nums.some((n) => n < 0 || n > 255)) {
-    return true;
-  }
-  const [a, b] = nums;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true; // Cloud/k8s metadata & link-local
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
-  return false;
-}
-
-function isPrivateOrReservedIpv6(hostname: string): boolean {
-  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!normalized.includes(':')) return false;
-  if (normalized === '::1' || normalized === '::') return true;
-  if (
-    normalized.startsWith('fc') ||
-    normalized.startsWith('fd') ||
-    normalized.startsWith('fe80') ||
-    normalized.startsWith('::ffff:')
-  ) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Strict SSRF guard for agent browsing/fetching URLs.
- * Allows only public http/https URLs and blocks loopback, LAN, CGNAT, metadata, and k3s internal hostnames.
- */
-export function validatePublicWebUrl(rawUrl: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw new DomainException('VALIDATION_FAILED', 'Format URL web tidak valid');
-  }
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new DomainException(
-      'VALIDATION_FAILED',
-      'Hanya URL http:// atau https:// yang diizinkan untuk browsing',
-    );
-  }
-
-  const hostname = parsed.hostname.trim().toLowerCase();
-  if (!hostname) {
-    throw new DomainException('VALIDATION_FAILED', 'Hostname URL tidak boleh kosong');
-  }
-
-  if (PRIVATE_HOSTNAME_PATTERNS.some((re) => re.test(hostname))) {
-    throw new DomainException(
-      'VALIDATION_FAILED',
-      `Akses ke host lokal/internal (${hostname}) diblokir oleh kebijakan keamanan`,
-    );
-  }
-
-  if (isPrivateOrReservedIpv4(hostname) || isPrivateOrReservedIpv6(hostname)) {
-    throw new DomainException(
-      'VALIDATION_FAILED',
-      `Akses ke alamat IP privat/reserved (${hostname}) diblokir oleh kebijakan keamanan`,
-    );
-  }
-
-  // Require FQDN with at least one dot for non-IP hostnames so bare service names (e.g. "postgres") are blocked
-  if (!hostname.includes('.')) {
-    throw new DomainException(
-      'VALIDATION_FAILED',
-      `Host tanpa domain publik (${hostname}) diblokir oleh kebijakan keamanan`,
-    );
-  }
-
-  return parsed;
-}
-
 function buildSimulatedWebResearch(
   query: string,
   fokus: WebResearchFocus,
   modelLabel: string,
+  gambar: WebImageCandidate[] = [],
 ): WebResearchResult {
   const baseNotes: Record<WebResearchFocus, string> = {
     harga_pasar:
@@ -172,6 +91,7 @@ function buildSimulatedWebResearch(
         url: 'https://panelhargapangan.badanpangan.go.id/',
       },
     ],
+    gambar,
     simulasi: true,
     model: modelLabel,
   };
@@ -259,21 +179,48 @@ export async function executeWebResearch(params: {
   const fokus: WebResearchFocus = params.fokus ?? 'umum';
   const isDemo = Boolean(params.modeDemo || process.env.DEMO_MODE === 'true');
   const hasKey = hasConfiguredLlmCredentials();
+  const gambarPromise = searchFoodImages(params.query, {
+    limit: 4,
+    modeDemo: isDemo,
+  }).catch(() => [] as WebImageCandidate[]);
 
   if (isDemo || (!params.modelOverride && !hasKey)) {
+    const gambar = await gambarPromise;
     return buildSimulatedWebResearch(
       params.query,
       fokus,
       isDemo ? 'demo-replay' : 'deterministic-fallback',
+      gambar,
     );
   }
 
   const searchModel = resolveSearchModel(params.modelOverride);
   if (!searchModel) {
+    const [wikiSummary, gambar] = await Promise.all([
+      fetchWikipediaIndonesiaSummary(params.query).catch(() => null),
+      gambarPromise,
+    ]);
+    if (wikiSummary) {
+      const { neutralizedText, wrapped } = sanitizeUntrustedData(
+        wikiSummary.ringkasan,
+        'web_search',
+      );
+      return {
+        query: params.query.trim(),
+        fokus,
+        ringkasan: neutralizedText.slice(0, 2000),
+        dataTersanitasi: wrapped,
+        sumber: [{ judul: wikiSummary.judul, url: wikiSummary.url }],
+        gambar,
+        simulasi: false,
+        model: 'wikipedia-id-fallback',
+      };
+    }
     return buildSimulatedWebResearch(
       params.query,
       fokus,
       'unsupported-provider-fallback',
+      gambar,
     );
   }
 
@@ -305,7 +252,10 @@ export async function executeWebResearch(params: {
       'Berikan ringkasan fakta relevan dan sumber URL.',
     ].join('\n');
 
-    const res = await agent.generate(prompt);
+    const [res, gambar] = await Promise.all([
+      agent.generate(prompt),
+      gambarPromise,
+    ]);
     const rawText = (res.text ?? '').trim();
     const { neutralizedText, wrapped } = sanitizeUntrustedData(
       rawText || `Tidak ada ringkasan web ditemukan untuk "${params.query}".`,
@@ -318,12 +268,39 @@ export async function executeWebResearch(params: {
       ringkasan: neutralizedText.slice(0, 2000),
       dataTersanitasi: wrapped,
       sumber: extractSourcesFromResult(res, rawText),
+      gambar,
       simulasi: false,
       model: modelLabel,
     };
   } catch (err) {
+    const [wikiSummary, gambar] = await Promise.all([
+      fetchWikipediaIndonesiaSummary(params.query).catch(() => null),
+      gambarPromise,
+    ]);
+    if (wikiSummary) {
+      const { neutralizedText, wrapped } = sanitizeUntrustedData(
+        wikiSummary.ringkasan,
+        'web_search',
+      );
+      return {
+        query: params.query.trim(),
+        fokus,
+        ringkasan: neutralizedText.slice(0, 2000),
+        dataTersanitasi: wrapped,
+        sumber: [{ judul: wikiSummary.judul, url: wikiSummary.url }],
+        gambar,
+        simulasi: false,
+        model: 'wikipedia-id-fallback',
+      };
+    }
+
     const fallbackNote = `[Fallback Riset Web karena kendala provider: ${err instanceof Error ? err.message : String(err)}]\n`;
-    const simulated = buildSimulatedWebResearch(params.query, fokus, modelLabel);
+    const simulated = buildSimulatedWebResearch(
+      params.query,
+      fokus,
+      modelLabel,
+      gambar,
+    );
     const combined = `${fallbackNote}${simulated.ringkasan}`.slice(0, 2000);
     const { wrapped } = sanitizeUntrustedData(combined, 'web_search');
     return {
@@ -440,8 +417,29 @@ export function createWebResearchTools(deps?: { costGuard?: CostGuardService }) 
     },
   });
 
+  const cariGambarMakananTool = createTool({
+    id: 'cari_gambar_makanan',
+    description:
+      'Mencari foto hidangan/makanan nyata dari internet (Wikipedia Indonesia & Wikimedia Commons) sesuai kueri kuliner Indonesia.',
+    inputSchema: z.object({
+      query: z.string().trim().min(2).max(160),
+      limit: z.number().int().min(1).max(6).optional().default(4),
+    }),
+    execute: async (input) => {
+      const kandidats = await searchFoodImages(input.query, {
+        limit: input.limit ?? 4,
+      });
+      return {
+        query: input.query,
+        jumlah: kandidats.length,
+        kandidat: kandidats,
+      };
+    },
+  });
+
   return {
     riset_web: risetWebTool,
     baca_halaman_web: bacaHalamanWebTool,
+    cari_gambar_makanan: cariGambarMakananTool,
   };
 }
