@@ -6,6 +6,8 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import type { AuthenticatedUser } from '../auth/types/auth.types.js';
 import { DashboardService } from './dashboard.service.js';
 
 @ApiTags('Dashboard')
@@ -20,7 +22,10 @@ export class DashboardController {
   })
   @ApiQuery({ name: 'tanggal', required: false, example: '2026-12-21' })
   @ApiResponse({ status: 200, description: 'Data agregasi dashboard warung' })
-  getSummary(@Query('tanggal') tanggal?: string) {
-    return this.dashboardService.getSummary(tanggal);
+  getSummary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('tanggal') tanggal?: string,
+  ) {
+    return this.dashboardService.getSummary(tanggal, user.warungId);
   }
 }

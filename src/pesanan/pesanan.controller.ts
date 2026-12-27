@@ -59,6 +59,7 @@ export class PesananController {
     return this.pesananService.createDraft(
       dto,
       user.peran === PeranPengguna.agen,
+      user.warungId,
     );
   }
 
@@ -70,6 +71,7 @@ export class PesananController {
   @ApiZodBody(editPesananSchema)
   @ApiResponse({ status: 200, description: 'Draf pesanan diperbarui' })
   editDraft(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
     @Headers('if-match') ifMatch: string | undefined,
     @Body(new ZodValidationPipe(editPesananSchema))
@@ -79,6 +81,7 @@ export class PesananController {
       id,
       dto,
       parseIfMatchVersion(ifMatch),
+      user.warungId,
     );
   }
 
@@ -91,11 +94,12 @@ export class PesananController {
   @ApiZodBody(ajukanPesananApprovalSchema)
   @ApiResponse({ status: 201, description: 'Permintaan approval pesanan dibuat (status menunggu)' })
   ajukanApproval(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(ajukanPesananApprovalSchema))
     dto: AjukanPesananApprovalDto,
   ) {
-    return this.pesananService.ajukanApproval(id, dto);
+    return this.pesananService.ajukanApproval(id, dto, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
@@ -106,8 +110,11 @@ export class PesananController {
   @ApiIdempotencyHeader()
   @ApiResponse({ status: 201, description: 'Pesanan berstatus terkirim' })
   @ApiResponse({ status: 403, description: 'Approval belum disetujui Pemilik' })
-  kirim(@Param('id', ParseUUIDPipe) id: string) {
-    return this.pesananService.kirim(id);
+  kirim(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.pesananService.kirim(id, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
@@ -124,7 +131,7 @@ export class PesananController {
     dto: PenerimaanPesananDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.pesananService.penerimaan(id, dto, user.id);
+    return this.pesananService.penerimaan(id, dto, user.id, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik)
@@ -134,7 +141,10 @@ export class PesananController {
   @ApiParam({ name: 'id', format: 'uuid', description: 'ID pesanan' })
   @ApiIdempotencyHeader()
   @ApiResponse({ status: 201, description: 'Pesanan dibatalkan' })
-  batal(@Param('id', ParseUUIDPipe) id: string) {
-    return this.pesananService.batal(id);
+  batal(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.pesananService.batal(id, user.warungId);
   }
 }

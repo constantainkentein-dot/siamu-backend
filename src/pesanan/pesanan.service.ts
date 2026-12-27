@@ -26,12 +26,19 @@ export class PesananService {
   async createDraft(
     dto: CreatePesananDraftDto,
     dibuatOlehAgen: boolean,
+    warungId?: string | null,
   ) {
     const supplier = await this.prisma.supplier.findUnique({
       where: { id: dto.supplierId },
     });
     if (!supplier) {
       throw new DomainException('NOT_FOUND', 'Supplier tidak ditemukan');
+    }
+    if (warungId && supplier.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Supplier bukan milik warung ini',
+      );
     }
 
     const computedItems = dto.items.map((item) => {
@@ -62,6 +69,7 @@ export class PesananService {
 
     return this.prisma.pesanan.create({
       data: {
+        warungId: warungId ?? null,
         supplierId: supplier.id,
         usulanRestockId: dto.usulanRestockId ?? null,
         status: StatusPesanan.draft,
@@ -79,6 +87,7 @@ export class PesananService {
     id: string,
     dto: EditPesananDto,
     expectedVersion: number,
+    warungId?: string | null,
   ) {
     const existing = await this.prisma.pesanan.findUnique({
       where: { id },
@@ -86,6 +95,12 @@ export class PesananService {
     });
     if (!existing) {
       throw new DomainException('NOT_FOUND', 'Pesanan tidak ditemukan');
+    }
+    if (warungId && existing.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Pesanan bukan milik warung ini',
+      );
     }
     if (existing.version !== expectedVersion) {
       throw new DomainException(
@@ -143,6 +158,7 @@ export class PesananService {
   async ajukanApproval(
     id: string,
     dto: AjukanPesananApprovalDto,
+    warungId?: string | null,
   ) {
     const pesanan = await this.prisma.pesanan.findUnique({
       where: { id },
@@ -150,6 +166,12 @@ export class PesananService {
     });
     if (!pesanan) {
       throw new DomainException('NOT_FOUND', 'Pesanan tidak ditemukan');
+    }
+    if (warungId && pesanan.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Pesanan bukan milik warung ini',
+      );
     }
     if (pesanan.status !== StatusPesanan.draft) {
       throw new DomainException(
@@ -172,6 +194,7 @@ export class PesananService {
 
     return this.prisma.$transaction(async (tx) => {
       const approval = await this.approvalService.requestApprovalInTx(tx, {
+        warungId: pesanan.warungId,
         jenis: JenisApproval.kirim_pesanan,
         targetTipe: 'pesanan',
         targetId: pesanan.id,
@@ -190,13 +213,19 @@ export class PesananService {
     });
   }
 
-  async kirim(id: string) {
+  async kirim(id: string, warungId?: string | null) {
     const pesanan = await this.prisma.pesanan.findUnique({
       where: { id },
       include: { supplier: true, items: true },
     });
     if (!pesanan) {
       throw new DomainException('NOT_FOUND', 'Pesanan tidak ditemukan');
+    }
+    if (warungId && pesanan.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Pesanan bukan milik warung ini',
+      );
     }
 
     const currentPayload = this.buildCanonicalPayload(pesanan);
@@ -222,6 +251,7 @@ export class PesananService {
     id: string,
     dto: PenerimaanPesananDto,
     penggunaId: string,
+    warungId?: string | null,
   ) {
     const pesanan = await this.prisma.pesanan.findUnique({
       where: { id },
@@ -229,6 +259,12 @@ export class PesananService {
     });
     if (!pesanan) {
       throw new DomainException('NOT_FOUND', 'Pesanan tidak ditemukan');
+    }
+    if (warungId && pesanan.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Pesanan bukan milik warung ini',
+      );
     }
     if (pesanan.status !== StatusPesanan.terkirim) {
       throw new DomainException(
@@ -271,6 +307,7 @@ export class PesananService {
         rows,
       },
       penggunaId,
+      warungId ?? pesanan.warungId,
     );
 
     await this.prisma.pesanan.update({
@@ -284,10 +321,16 @@ export class PesananService {
     return { pesananId: pesanan.id, impor };
   }
 
-  async batal(id: string) {
+  async batal(id: string, warungId?: string | null) {
     const pesanan = await this.prisma.pesanan.findUnique({ where: { id } });
     if (!pesanan) {
       throw new DomainException('NOT_FOUND', 'Pesanan tidak ditemukan');
+    }
+    if (warungId && pesanan.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Pesanan bukan milik warung ini',
+      );
     }
     if (
       pesanan.status !== StatusPesanan.draft &&

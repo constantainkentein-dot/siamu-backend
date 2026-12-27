@@ -57,15 +57,18 @@ export class StokController {
     dto: z.infer<typeof createImporStokSchema>,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.stokService.createImpor(dto, user.id);
+    return this.stokService.createImpor(dto, user.id, user.warungId);
   }
 
   @Get('impor-stok/:id')
   @ApiOperation({ summary: 'Lihat detail & pratinjau baris impor stok' })
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiResponse({ status: 200, description: 'Detail impor stok' })
-  getImpor(@Param('id', ParseUUIDPipe) id: string) {
-    return this.stokService.getImpor(id);
+  getImpor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.stokService.getImpor(id, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
@@ -76,12 +79,13 @@ export class StokController {
   @ApiZodBody(updateImporRowSchema)
   @ApiResponse({ status: 200, description: 'Baris impor diperbarui' })
   updateImporRow(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
     @Param('rowId') rowId: string,
     @Body(new ZodValidationPipe(updateImporRowSchema))
     dto: z.infer<typeof updateImporRowSchema>,
   ) {
-    return this.stokService.updateImporRow(id, rowId, dto);
+    return this.stokService.updateImporRow(id, rowId, dto, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.staf)
@@ -104,6 +108,7 @@ export class StokController {
       id: user.id,
       role: user.peran,
       runId,
+      warungId: user.warungId,
     });
   }
 
@@ -114,16 +119,22 @@ export class StokController {
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiIdempotencyHeader()
   @ApiResponse({ status: 201, description: 'Draf impor ditolak' })
-  tolakImpor(@Param('id', ParseUUIDPipe) id: string) {
-    return this.stokService.tolakImpor(id);
+  tolakImpor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.stokService.tolakImpor(id, user.warungId);
   }
 
   @Get('stok')
   @ApiOperation({ summary: 'Ringkasan stok bahan layak pakai per tanggal' })
   @ApiQuery({ name: 'tanggal', required: false, example: '2026-12-21' })
   @ApiResponse({ status: 200, description: 'Ringkasan stok bahan' })
-  getStok(@Query('tanggal') tanggal?: string) {
-    return this.stokService.getStokSummary(tanggal);
+  getStok(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('tanggal') tanggal?: string,
+  ) {
+    return this.stokService.getStokSummary(tanggal, user.warungId);
   }
 
   @Get('stok/batch')
@@ -135,9 +146,13 @@ export class StokController {
     description: 'Filter batch yang kedaluwarsa dalam N hari ke depan',
   })
   @ApiResponse({ status: 200, description: 'Daftar batch stok' })
-  listBatches(@Query('kedaluwarsa_dalam_hari') days?: string) {
+  listBatches(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('kedaluwarsa_dalam_hari') days?: string,
+  ) {
     return this.stokService.listBatches(
       days !== undefined ? Number(days) : undefined,
+      user.warungId,
     );
   }
 
@@ -159,6 +174,7 @@ export class StokController {
       id: user.id,
       role: user.peran,
       runId,
+      warungId: user.warungId,
     });
   }
 
@@ -180,6 +196,7 @@ export class StokController {
       id: user.id,
       role: user.peran,
       runId,
+      warungId: user.warungId,
     });
   }
 }

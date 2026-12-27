@@ -49,8 +49,11 @@ export class ApprovalController {
     description: 'Filter status approval (menunggu, disetujui, ditolak, revisi, kedaluwarsa)',
   })
   @ApiResponse({ status: 200, description: 'Daftar approval beserta payloadSnapshot & payloadHash' })
-  list(@Query('status') status?: StatusApproval) {
-    return this.approvalService.list(status);
+  list(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('status') status?: StatusApproval,
+  ) {
+    return this.approvalService.list(status, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik)
@@ -87,6 +90,7 @@ export class ApprovalController {
     return this.approvalService.decide(id, dto, {
       id: user.id,
       role: user.peran,
+      warungId: user.warungId,
     });
   }
 }

@@ -22,8 +22,9 @@ export class MasterDataService {
   constructor(private readonly prisma: PrismaService) {}
 
   // --- Bahan ---
-  listBahan(limit = 50, cursor?: string) {
+  listBahan(limit = 50, cursor?: string, warungId?: string | null) {
     return this.prisma.bahan.findMany({
+      where: warungId ? { warungId } : undefined,
       take: limit,
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       include: { aliases: true, konversi: true },
@@ -31,9 +32,13 @@ export class MasterDataService {
     });
   }
 
-  createBahan(dto: z.infer<typeof createBahanSchema>) {
+  createBahan(
+    dto: z.infer<typeof createBahanSchema>,
+    warungId?: string | null,
+  ) {
     return this.prisma.bahan.create({
       data: {
+        warungId: warungId ?? null,
         nama: dto.nama,
         kategori: dto.kategori ?? null,
         satuanDasar: dto.satuanDasar as SatuanDasar,
@@ -48,9 +53,13 @@ export class MasterDataService {
     id: string,
     dto: z.infer<typeof updateBahanSchema>,
     expectedVersion: number,
+    warungId?: string | null,
   ) {
     const existing = await this.prisma.bahan.findUnique({ where: { id } });
     if (!existing) throw new DomainException('NOT_FOUND', 'Bahan tidak ditemukan');
+    if (warungId && existing.warungId !== warungId) {
+      throw new DomainException('FORBIDDEN_ROLE', 'Bahan bukan milik warung ini');
+    }
     if (existing.version !== expectedVersion) {
       throw new DomainException('VERSION_CONFLICT', 'Versi bahan tidak cocok');
     }
@@ -65,9 +74,16 @@ export class MasterDataService {
     });
   }
 
-  async addBahanAlias(bahanId: string, dto: z.infer<typeof addAliasSchema>) {
+  async addBahanAlias(
+    bahanId: string,
+    dto: z.infer<typeof addAliasSchema>,
+    warungId?: string | null,
+  ) {
     const existing = await this.prisma.bahan.findUnique({ where: { id: bahanId } });
     if (!existing) throw new DomainException('NOT_FOUND', 'Bahan tidak ditemukan');
+    if (warungId && existing.warungId !== warungId) {
+      throw new DomainException('FORBIDDEN_ROLE', 'Bahan bukan milik warung ini');
+    }
 
     return this.prisma.bahanAlias.upsert({
       where: {
@@ -81,9 +97,13 @@ export class MasterDataService {
   async addBahanKonversi(
     bahanId: string,
     dto: z.infer<typeof addKonversiSchema>,
+    warungId?: string | null,
   ) {
     const existing = await this.prisma.bahan.findUnique({ where: { id: bahanId } });
     if (!existing) throw new DomainException('NOT_FOUND', 'Bahan tidak ditemukan');
+    if (warungId && existing.warungId !== warungId) {
+      throw new DomainException('FORBIDDEN_ROLE', 'Bahan bukan milik warung ini');
+    }
 
     return this.prisma.konversiSatuan.upsert({
       where: {
@@ -99,8 +119,9 @@ export class MasterDataService {
   }
 
   // --- Menu & Resep ---
-  listMenu(limit = 50, cursor?: string) {
+  listMenu(limit = 50, cursor?: string, warungId?: string | null) {
     return this.prisma.menu.findMany({
+      where: warungId ? { warungId } : undefined,
       take: limit,
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       include: { resepItems: { include: { bahan: true } } },
@@ -108,9 +129,13 @@ export class MasterDataService {
     });
   }
 
-  createMenu(dto: z.infer<typeof createMenuSchema>) {
+  createMenu(
+    dto: z.infer<typeof createMenuSchema>,
+    warungId?: string | null,
+  ) {
     return this.prisma.menu.create({
       data: {
+        warungId: warungId ?? null,
         nama: dto.nama,
         kategori: dto.kategori ?? null,
         deskripsi: dto.deskripsi ?? null,
@@ -131,9 +156,13 @@ export class MasterDataService {
     id: string,
     dto: z.infer<typeof updateMenuSchema>,
     expectedVersion: number,
+    warungId?: string | null,
   ) {
     const existing = await this.prisma.menu.findUnique({ where: { id } });
     if (!existing) throw new DomainException('NOT_FOUND', 'Menu tidak ditemukan');
+    if (warungId && existing.warungId !== warungId) {
+      throw new DomainException('FORBIDDEN_ROLE', 'Menu bukan milik warung ini');
+    }
     if (existing.version !== expectedVersion) {
       throw new DomainException('VERSION_CONFLICT', 'Versi menu tidak cocok');
     }
@@ -157,9 +186,16 @@ export class MasterDataService {
     });
   }
 
-  async upsertResep(menuId: string, dto: z.infer<typeof upsertResepSchema>) {
+  async upsertResep(
+    menuId: string,
+    dto: z.infer<typeof upsertResepSchema>,
+    warungId?: string | null,
+  ) {
     const menu = await this.prisma.menu.findUnique({ where: { id: menuId } });
     if (!menu) throw new DomainException('NOT_FOUND', 'Menu tidak ditemukan');
+    if (warungId && menu.warungId !== warungId) {
+      throw new DomainException('FORBIDDEN_ROLE', 'Menu bukan milik warung ini');
+    }
 
     return this.prisma.$transaction(async (tx) => {
       await tx.resepItem.deleteMany({ where: { menuId } });
@@ -180,8 +216,9 @@ export class MasterDataService {
   }
 
   // --- Supplier & Harga Supplier ---
-  listSupplier(limit = 50, cursor?: string) {
+  listSupplier(limit = 50, cursor?: string, warungId?: string | null) {
     return this.prisma.supplier.findMany({
+      where: warungId ? { warungId } : undefined,
       take: limit,
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       include: { hargaSuppliers: { include: { bahan: true } } },
@@ -189,9 +226,13 @@ export class MasterDataService {
     });
   }
 
-  createSupplier(dto: z.infer<typeof createSupplierSchema>) {
+  createSupplier(
+    dto: z.infer<typeof createSupplierSchema>,
+    warungId?: string | null,
+  ) {
     return this.prisma.supplier.create({
       data: {
+        warungId: warungId ?? null,
         nama: dto.nama,
         kontakWa: dto.kontakWa ?? null,
         leadTimeHari: dto.leadTimeHari,
@@ -205,10 +246,14 @@ export class MasterDataService {
     id: string,
     dto: z.infer<typeof updateSupplierSchema>,
     expectedVersion: number,
+    warungId?: string | null,
   ) {
     const existing = await this.prisma.supplier.findUnique({ where: { id } });
     if (!existing) {
       throw new DomainException('NOT_FOUND', 'Supplier tidak ditemukan');
+    }
+    if (warungId && existing.warungId !== warungId) {
+      throw new DomainException('FORBIDDEN_ROLE', 'Supplier bukan milik warung ini');
     }
     if (existing.version !== expectedVersion) {
       throw new DomainException('VERSION_CONFLICT', 'Versi supplier tidak cocok');
@@ -226,12 +271,16 @@ export class MasterDataService {
   async addHargaSupplier(
     supplierId: string,
     dto: z.infer<typeof addHargaSupplierSchema>,
+    warungId?: string | null,
   ) {
     const supplier = await this.prisma.supplier.findUnique({
       where: { id: supplierId },
     });
     if (!supplier) {
       throw new DomainException('NOT_FOUND', 'Supplier tidak ditemukan');
+    }
+    if (warungId && supplier.warungId !== warungId) {
+      throw new DomainException('FORBIDDEN_ROLE', 'Supplier bukan milik warung ini');
     }
 
     const berlakuDari = parseDateOnly(

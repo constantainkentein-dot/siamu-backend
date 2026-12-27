@@ -28,9 +28,12 @@ export class ApprovalService {
     @Optional() private readonly auditService?: AuditService,
   ) {}
 
-  list(status?: StatusApproval) {
+  list(status?: StatusApproval, warungId?: string | null) {
     return this.prisma.approval.findMany({
-      where: status ? { status } : undefined,
+      where: {
+        ...(status ? { status } : {}),
+        ...(warungId ? { warungId } : {}),
+      },
       orderBy: { dimintaPada: 'desc' },
       take: 100,
     });
@@ -39,6 +42,7 @@ export class ApprovalService {
   async requestApprovalInTx(
     tx: Prisma.TransactionClient,
     params: {
+      warungId?: string | null;
       jenis: JenisApproval;
       targetTipe: ApprovalTargetTipe;
       targetId: string;
@@ -71,6 +75,7 @@ export class ApprovalService {
 
     return tx.approval.create({
       data: {
+        warungId: params.warungId ?? null,
         jenis: params.jenis,
         targetTipe: params.targetTipe,
         targetId: params.targetId,
@@ -104,7 +109,7 @@ export class ApprovalService {
   async decide(
     id: string,
     dto: DecideApprovalDto,
-    actor: { id: string; role: PeranPengguna },
+    actor: { id: string; role: PeranPengguna; warungId?: string | null },
   ) {
     if (actor.role !== PeranPengguna.pemilik) {
       throw new DomainException(
@@ -116,6 +121,12 @@ export class ApprovalService {
     const approval = await this.prisma.approval.findUnique({ where: { id } });
     if (!approval) {
       throw new DomainException('NOT_FOUND', 'Approval tidak ditemukan');
+    }
+    if (actor.warungId && approval.warungId !== actor.warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Approval bukan milik warung ini',
+      );
     }
     if (approval.status !== StatusApproval.menunggu) {
       throw new DomainException(

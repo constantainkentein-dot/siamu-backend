@@ -22,13 +22,15 @@ export class DashboardService {
     private readonly pengaturan: PengaturanService,
   ) {}
 
-  async getSummary(tanggal?: string) {
+  async getSummary(tanggal?: string, warungId?: string | null) {
     const todayStr = tanggal ?? getJakartaDateString();
     const todayDate = parseDateOnly(todayStr);
     const ambangHari = await this.pengaturan.get('ambang_kedaluwarsa_hari');
     const expiryLimitDate = parseDateOnly(addDays(todayStr, ambangHari));
+    const warungFilter = warungId ? { warungId } : {};
 
     const [
+      warung,
       totalBahanAktif,
       activeBatches,
       menuHariIni,
@@ -37,11 +39,24 @@ export class DashboardService {
       totalLimbahAgg,
       recentAgentRuns,
     ] = await Promise.all([
-      this.prisma.bahan.count({ where: { aktif: true } }),
+      warungId
+        ? this.prisma.warung.findUnique({
+            where: { id: warungId },
+            select: {
+              id: true,
+              nama: true,
+              alamat: true,
+              jamBuka: true,
+              jamTutup: true,
+            },
+          })
+        : Promise.resolve(null),
+      this.prisma.bahan.count({ where: { aktif: true, ...warungFilter } }),
       this.prisma.batchStok.findMany({
         where: {
           status: StatusBatchStok.aktif,
           qtySisa: { gt: 0 },
+          ...(warungId ? { bahan: { warungId } } : {}),
         },
         include: { bahan: { select: { id: true, nama: true, satuanDasar: true } } },
         orderBy: { tglKedaluwarsa: 'asc' },
@@ -50,25 +65,28 @@ export class DashboardService {
         where: {
           tanggal: todayDate,
           status: { not: StatusMenuHarian.ditolak },
+          ...warungFilter,
         },
         include: {
           items: { include: { menu: { select: { id: true, nama: true, hargaJual: true } } } },
         },
       }),
       this.prisma.approval.findMany({
-        where: { status: StatusApproval.menunggu },
+        where: { status: StatusApproval.menunggu, ...warungFilter },
         orderBy: { dimintaPada: 'desc' },
         take: 10,
       }),
       this.prisma.pesanan.groupBy({
         by: ['status'],
+        ...(warungId ? { where: { warungId } } : {}),
         _count: { id: true },
       }),
       this.prisma.menuHarian.aggregate({
-        where: { status: { not: StatusMenuHarian.ditolak } },
+        where: { status: { not: StatusMenuHarian.ditolak }, ...warungFilter },
         _sum: { estimasiLimbahDihindariRp: true },
       }),
       this.prisma.agentRun.findMany({
+        where: warungFilter,
         orderBy: { mulai: 'desc' },
         take: 5,
         select: {
@@ -127,6 +145,7 @@ export class DashboardService {
     }
 
     return {
+      warung,
       tanggal: todayStr,
       ambangKedaluwarsaHari: ambangHari,
       stok: {

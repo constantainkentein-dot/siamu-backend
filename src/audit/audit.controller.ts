@@ -6,7 +6,9 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import type { AuthenticatedUser } from '../auth/types/auth.types.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import { AuditService } from './audit.service.js';
 
@@ -25,6 +27,7 @@ export class AuditController {
   @ApiQuery({ name: 'entitas', required: false, type: String })
   @ApiResponse({ status: 200, description: 'Daftar entri audit_log' })
   list(
+    @CurrentUser() user: AuthenticatedUser,
     @Query('limit') limit?: string,
     @Query('cursor') cursor?: string,
     @Query('aksi') aksi?: string,
@@ -35,6 +38,7 @@ export class AuditController {
       cursor,
       aksi,
       entitas,
+      warungId: user.warungId,
     });
   }
 

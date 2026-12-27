@@ -54,7 +54,7 @@ export class MenuHarianService {
     private readonly stokService: StokService,
   ) {}
 
-  async suggestMenu(dto: SaranMenuDto) {
+  async suggestMenu(dto: SaranMenuDto, warungId?: string | null) {
     const tanggalStr = dto.tanggal ?? getJakartaDateString();
     const serviceDate = parseDateOnly(tanggalStr);
 
@@ -72,6 +72,7 @@ export class MenuHarianService {
       where: {
         status: StatusBatchStok.aktif,
         qtySisa: { gt: 0 },
+        ...(warungId ? { bahan: { warungId } } : {}),
         OR: [
           { tglKedaluwarsa: null },
           { tglKedaluwarsa: { gte: serviceDate } },
@@ -91,7 +92,7 @@ export class MenuHarianService {
     }));
 
     const menus = await this.prisma.menu.findMany({
-      where: { aktif: true },
+      where: { aktif: true, ...(warungId ? { warungId } : {}) },
       include: { resepItems: { include: { bahan: true } } },
       orderBy: { id: 'asc' },
     });
@@ -288,7 +289,10 @@ export class MenuHarianService {
     };
   }
 
-  async createMenuHarian(dto: CreateMenuHarianDto) {
+  async createMenuHarian(
+    dto: CreateMenuHarianDto,
+    warungId?: string | null,
+  ) {
     const tanggalStr = dto.tanggal ?? getJakartaDateString();
     const tanggalDate = parseDateOnly(tanggalStr);
 
@@ -296,6 +300,7 @@ export class MenuHarianService {
       where: {
         tanggal: tanggalDate,
         status: { not: StatusMenuHarian.ditolak },
+        ...(warungId ? { warungId } : {}),
       },
       select: { id: true },
     });
@@ -325,7 +330,10 @@ export class MenuHarianService {
         batchPenyelamat: Prisma.JsonNull,
       }));
     } else {
-      const suggestion = await this.suggestMenu({ tanggal: tanggalStr });
+      const suggestion = await this.suggestMenu(
+        { tanggal: tanggalStr },
+        warungId,
+      );
       estimasiLimbah = suggestion.estimasiLimbahDihindariRp;
       itemsToSave = suggestion.candidates.map((c) => ({
         menuId: c.menuId,
@@ -338,6 +346,7 @@ export class MenuHarianService {
 
     return this.prisma.menuHarian.create({
       data: {
+        warungId: warungId ?? null,
         tanggal: tanggalDate,
         status: StatusMenuHarian.draft,
         alasanStrategi:
@@ -355,10 +364,17 @@ export class MenuHarianService {
     id: string,
     dto: PatchMenuHarianItemDto,
     expectedVersion: number,
+    warungId?: string | null,
   ) {
     const mh = await this.prisma.menuHarian.findUnique({ where: { id } });
     if (!mh) {
       throw new DomainException('NOT_FOUND', 'Menu harian tidak ditemukan');
+    }
+    if (warungId && mh.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Menu harian bukan milik warung ini',
+      );
     }
     if (mh.version !== expectedVersion) {
       throw new DomainException(
@@ -395,13 +411,19 @@ export class MenuHarianService {
   async realisasi(
     id: string,
     dto: RealisasiMenuHarianDto,
-    actor: { id: string; role: string; runId?: string },
+    actor: { id: string; role: string; runId?: string; warungId?: string | null },
   ) {
     const mh = await this.prisma.menuHarian.findUnique({
       where: { id },
     });
     if (!mh) {
       throw new DomainException('NOT_FOUND', 'Menu harian tidak ditemukan');
+    }
+    if (actor.warungId && mh.warungId !== actor.warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Menu harian bukan milik warung ini',
+      );
     }
 
     const serviceDateStr = formatDateOnly(mh.tanggal);

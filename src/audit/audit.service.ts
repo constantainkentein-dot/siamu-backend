@@ -68,12 +68,14 @@ export class AuditService {
     cursor?: string;
     aksi?: string;
     entitas?: string;
+    warungId?: string | null;
   }) {
     const take = Math.min(params.limit ?? 50, 100);
     return this.prisma.auditLog.findMany({
       take,
       ...(params.cursor ? { skip: 1, cursor: { id: params.cursor } } : {}),
       where: {
+        ...(params.warungId ? { warungId: params.warungId } : {}),
         ...(params.aksi ? { aksi: params.aksi } : {}),
         ...(params.entitas ? { entitas: params.entitas } : {}),
       },

@@ -85,6 +85,7 @@ export class StokService {
   async createImpor(
     dto: z.infer<typeof createImporStokSchema>,
     penggunaId: string,
+    warungId?: string | null,
   ) {
     let rawRows = dto.rows ?? [];
     if (dto.tipe === 'csv' && dto.csvText) {
@@ -106,7 +107,7 @@ export class StokService {
 
     const stagedRows: StagedImportRow[] = [];
     for (const raw of rawRows) {
-      stagedRows.push(await this.stageRow(raw, dto.tglNota));
+      stagedRows.push(await this.stageRow(raw, dto.tglNota, warungId));
     }
 
     const duplicateSuspected = await this.checkDuplicateImport(dto);
@@ -221,10 +222,19 @@ export class StokService {
     return this.formatImporResponse(updated);
   }
 
-  async getImpor(id: string) {
-    const impor = await this.prisma.imporStok.findUnique({ where: { id } });
+  async getImpor(id: string, warungId?: string | null) {
+    const impor = await this.prisma.imporStok.findUnique({
+      where: { id },
+      include: { pengguna: { select: { warungId: true } } },
+    });
     if (!impor) {
       throw new DomainException('NOT_FOUND', 'Impor stok tidak ditemukan');
+    }
+    if (warungId && impor.pengguna?.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Impor stok bukan milik warung ini',
+      );
     }
     return this.formatImporResponse(impor);
   }
@@ -233,10 +243,20 @@ export class StokService {
     id: string,
     rowId: string,
     dto: z.infer<typeof updateImporRowSchema>,
+    warungId?: string | null,
   ) {
-    const impor = await this.prisma.imporStok.findUnique({ where: { id } });
+    const impor = await this.prisma.imporStok.findUnique({
+      where: { id },
+      include: { pengguna: { select: { warungId: true } } },
+    });
     if (!impor) {
       throw new DomainException('NOT_FOUND', 'Impor stok tidak ditemukan');
+    }
+    if (warungId && impor.pengguna?.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Impor stok bukan milik warung ini',
+      );
     }
     if (impor.status !== StatusImporStok.menunggu_konfirmasi) {
       throw new DomainException(
@@ -268,7 +288,7 @@ export class StokService {
       rawText: prev.untrustedText?.text,
     };
 
-    const restaged = await this.stageRow(updatedInput);
+    const restaged = await this.stageRow(updatedInput, undefined, warungId);
     if (dto.accepted !== undefined) {
       restaged.accepted = dto.accepted;
     } else if (
@@ -298,11 +318,20 @@ export class StokService {
   async konfirmasiImpor(
     id: string,
     dto: z.infer<typeof konfirmasiImporSchema>,
-    actor: { id: string; role: string; runId?: string },
+    actor: { id: string; role: string; runId?: string; warungId?: string | null },
   ) {
-    const impor = await this.prisma.imporStok.findUnique({ where: { id } });
+    const impor = await this.prisma.imporStok.findUnique({
+      where: { id },
+      include: { pengguna: { select: { warungId: true } } },
+    });
     if (!impor) {
       throw new DomainException('NOT_FOUND', 'Impor stok tidak ditemukan');
+    }
+    if (actor.warungId && impor.pengguna?.warungId !== actor.warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Impor stok bukan milik warung ini',
+      );
     }
     if (impor.status !== StatusImporStok.menunggu_konfirmasi) {
       throw new DomainException(
@@ -423,10 +452,19 @@ export class StokService {
     });
   }
 
-  async tolakImpor(id: string) {
-    const impor = await this.prisma.imporStok.findUnique({ where: { id } });
+  async tolakImpor(id: string, warungId?: string | null) {
+    const impor = await this.prisma.imporStok.findUnique({
+      where: { id },
+      include: { pengguna: { select: { warungId: true } } },
+    });
     if (!impor) {
       throw new DomainException('NOT_FOUND', 'Impor stok tidak ditemukan');
+    }
+    if (warungId && impor.pengguna?.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Impor stok bukan milik warung ini',
+      );
     }
     if (impor.status !== StatusImporStok.menunggu_konfirmasi) {
       throw new DomainException(
@@ -444,12 +482,12 @@ export class StokService {
     });
   }
 
-  async getStokSummary(tanggal?: string) {
+  async getStokSummary(tanggal?: string, warungId?: string | null) {
     const targetDateStr = tanggal ?? getJakartaDateString();
     const targetDate = parseDateOnly(targetDateStr);
 
     const bahanList = await this.prisma.bahan.findMany({
-      where: { aktif: true },
+      where: { aktif: true, ...(warungId ? { warungId } : {}) },
       include: {
         batches: {
           where: {
@@ -485,11 +523,12 @@ export class StokService {
     };
   }
 
-  async listBatches(kedaluwarsaDalamHari?: number) {
+  async listBatches(kedaluwarsaDalamHari?: number, warungId?: string | null) {
     const todayStr = getJakartaDateString();
     const where: Prisma.BatchStokWhereInput = {
       status: StatusBatchStok.aktif,
       qtySisa: { gt: 0 },
+      ...(warungId ? { bahan: { warungId } } : {}),
     };
 
     if (kedaluwarsaDalamHari !== undefined) {
@@ -509,7 +548,7 @@ export class StokService {
 
   async createMutasiManual(
     dto: z.infer<typeof createMutasiSchema>,
-    actor: { id: string; role: string; runId?: string },
+    actor: { id: string; role: string; runId?: string; warungId?: string | null },
   ) {
     if (dto.tipe === 'koreksi' && !dto.alasan) {
       throw new DomainException(
@@ -523,9 +562,16 @@ export class StokService {
     return this.prisma.$transaction(async (tx) => {
       const batch = await tx.batchStok.findUnique({
         where: { id: dto.batchId },
+        include: { bahan: { select: { warungId: true } } },
       });
       if (!batch) {
         throw new DomainException('NOT_FOUND', 'Batch stok tidak ditemukan');
+      }
+      if (actor.warungId && batch.bahan?.warungId !== actor.warungId) {
+        throw new DomainException(
+          'FORBIDDEN_ROLE',
+          'Batch stok bukan milik warung ini',
+        );
       }
 
       const delta =
@@ -579,16 +625,25 @@ export class StokService {
 
   async buangKedaluwarsa(
     dto: z.infer<typeof buangKedaluwarsaSchema>,
-    actor: { id: string; role: string; runId?: string },
+    actor: { id: string; role: string; runId?: string; warungId?: string | null },
   ) {
     return this.prisma.$transaction(async (tx) => {
       let totalNilaiRp = 0;
       const disposed = [];
 
       for (const batchId of dto.batchIds) {
-        const batch = await tx.batchStok.findUnique({ where: { id: batchId } });
+        const batch = await tx.batchStok.findUnique({
+          where: { id: batchId },
+          include: { bahan: { select: { warungId: true } } },
+        });
         if (!batch) {
           throw new DomainException('NOT_FOUND', `Batch ${batchId} tidak ditemukan`);
+        }
+        if (actor.warungId && batch.bahan?.warungId !== actor.warungId) {
+          throw new DomainException(
+            'FORBIDDEN_ROLE',
+            'Batch stok bukan milik warung ini',
+          );
         }
         const sisa = Number(batch.qtySisa);
         if (sisa <= 0) continue;
@@ -724,12 +779,13 @@ export class StokService {
   private async stageRow(
     raw: z.infer<typeof imporRowInputSchema>,
     defaultDateStr?: string,
+    warungId?: string | null,
   ): Promise<StagedImportRow> {
     const flags: string[] = [];
     const warnings: string[] = [];
     const tglMasuk = raw.tglMasuk ?? defaultDateStr ?? getJakartaDateString();
 
-    const matched = await this.matchBahan(raw.namaBahan, raw.bahanId);
+    const matched = await this.matchBahan(raw.namaBahan, raw.bahanId, warungId);
     if (!matched.bahan) {
       flags.push('INGREDIENT_UNMATCHED');
     } else if (matched.matchType === 'fuzzy') {
@@ -813,14 +869,20 @@ export class StokService {
     };
   }
 
-  private async matchBahan(namaBahan: string, explicitId?: string) {
+  private async matchBahan(
+    namaBahan: string,
+    explicitId?: string,
+    warungId?: string | null,
+  ) {
     if (explicitId) {
       const b = await this.prisma.bahan.findUnique({ where: { id: explicitId } });
-      if (b) return { bahan: b, matchType: 'exact' as const, score: 1 };
+      if (b && (!warungId || b.warungId === warungId)) {
+        return { bahan: b, matchType: 'exact' as const, score: 1 };
+      }
     }
 
     const allBahan = await this.prisma.bahan.findMany({
-      where: { aktif: true },
+      where: { aktif: true, ...(warungId ? { warungId } : {}) },
       include: { aliases: true },
     });
 

@@ -50,10 +50,11 @@ export class MenuHarianController {
   @ApiZodBody(saranMenuSchema)
   @ApiResponse({ status: 201, description: 'Daftar kandidat menu harian dan estimasi nilai terselamatkan' })
   saran(
+    @CurrentUser() user: AuthenticatedUser,
     @Body(new ZodValidationPipe(saranMenuSchema))
     dto: SaranMenuDto,
   ) {
-    return this.menuHarianService.suggestMenu(dto);
+    return this.menuHarianService.suggestMenu(dto, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
@@ -64,10 +65,11 @@ export class MenuHarianController {
   @ApiZodBody(createMenuHarianSchema)
   @ApiResponse({ status: 201, description: 'Draf menu harian berhasil dibuat' })
   create(
+    @CurrentUser() user: AuthenticatedUser,
     @Body(new ZodValidationPipe(createMenuHarianSchema))
     dto: CreateMenuHarianDto,
   ) {
-    return this.menuHarianService.createMenuHarian(dto);
+    return this.menuHarianService.createMenuHarian(dto, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
@@ -78,6 +80,7 @@ export class MenuHarianController {
   @ApiZodBody(patchMenuHarianItemSchema)
   @ApiResponse({ status: 200, description: 'Item menu harian diperbarui' })
   updateItems(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
     @Headers('if-match') ifMatch: string | undefined,
     @Body(new ZodValidationPipe(patchMenuHarianItemSchema))
@@ -87,6 +90,7 @@ export class MenuHarianController {
       id,
       dto,
       parseIfMatchVersion(ifMatch),
+      user.warungId,
     );
   }
 
@@ -110,6 +114,7 @@ export class MenuHarianController {
       id: user.id,
       role: user.peran,
       runId,
+      warungId: user.warungId,
     });
   }
 }
