@@ -40,7 +40,7 @@ export class HargaController {
     dto: CreatePermintaanUbahHargaDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.hargaService.createRequest(dto, user.peran);
+    return this.hargaService.createRequest(dto, user.peran, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
@@ -50,8 +50,11 @@ export class HargaController {
   @ApiParam({ name: 'id', format: 'uuid', description: 'ID permintaan ubah harga' })
   @ApiIdempotencyHeader()
   @ApiResponse({ status: 201, description: 'Permintaan approval ubah harga dibuat' })
-  ajukanApproval(@Param('id', ParseUUIDPipe) id: string) {
-    return this.hargaService.ajukanApproval(id);
+  ajukanApproval(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.hargaService.ajukanApproval(id, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
@@ -62,7 +65,10 @@ export class HargaController {
   @ApiIdempotencyHeader()
   @ApiResponse({ status: 201, description: 'Harga jual menu berhasil diperbarui' })
   @ApiResponse({ status: 403, description: 'Approval belum disetujui Pemilik' })
-  terapkan(@Param('id', ParseUUIDPipe) id: string) {
-    return this.hargaService.terapkan(id);
+  terapkan(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.hargaService.terapkan(id, user.warungId);
   }
 }

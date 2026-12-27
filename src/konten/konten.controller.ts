@@ -6,7 +6,9 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import type { AuthenticatedUser } from '../auth/types/auth.types.js';
 import { RequireIdempotency } from '../common/decorators/idempotent.decorator.js';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe.js';
 import {
@@ -38,8 +40,9 @@ export class KontenController {
   create(
     @Body(new ZodValidationPipe(createKontenMenuSchema))
     dto: CreateKontenMenuDto,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.kontenService.create(dto);
+    return this.kontenService.create(dto, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
@@ -49,8 +52,11 @@ export class KontenController {
   @ApiParam({ name: 'id', format: 'uuid', description: 'ID konten menu' })
   @ApiIdempotencyHeader()
   @ApiResponse({ status: 201, description: 'Permintaan approval publikasi dibuat' })
-  ajukanApproval(@Param('id', ParseUUIDPipe) id: string) {
-    return this.kontenService.ajukanApproval(id);
+  ajukanApproval(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.kontenService.ajukanApproval(id, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik, PeranPengguna.agen)
@@ -60,8 +66,11 @@ export class KontenController {
   @ApiParam({ name: 'id', format: 'uuid', description: 'ID konten menu' })
   @ApiIdempotencyHeader()
   @ApiResponse({ status: 201, description: 'Teks siap publikasi dikembalikan' })
-  publikasi(@Param('id', ParseUUIDPipe) id: string) {
-    return this.kontenService.publikasi(id);
+  publikasi(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.kontenService.publikasi(id, user.warungId);
   }
 
   @Roles(PeranPengguna.pemilik)
@@ -71,7 +80,10 @@ export class KontenController {
   @ApiParam({ name: 'id', format: 'uuid', description: 'ID konten menu' })
   @ApiIdempotencyHeader()
   @ApiResponse({ status: 201, description: 'Konten dan menu harian ditandai terbit' })
-  tandaiTerbit(@Param('id', ParseUUIDPipe) id: string) {
-    return this.kontenService.tandaiTerbit(id);
+  tandaiTerbit(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.kontenService.tandaiTerbit(id, user.warungId);
   }
 }

@@ -26,9 +26,13 @@ export function createApprovalTools(deps: ApprovalToolsDeps) {
     }),
     execute: async (input, context) => {
       const runtime = getAgentRuntime(context?.requestContext);
-      const result = await deps.pesananService.ajukanApproval(input.pesananId, {
-        overrideMinOrder: input.overrideMinOrder ?? true,
-      });
+      const result = await deps.pesananService.ajukanApproval(
+        input.pesananId,
+        {
+          overrideMinOrder: input.overrideMinOrder ?? true,
+        },
+        runtime.warungId,
+      );
 
       if (!runtime.createdApprovalIds.includes(result.approval.id)) {
         runtime.createdApprovalIds.push(result.approval.id);
@@ -69,13 +73,17 @@ export function createApprovalTools(deps: ApprovalToolsDeps) {
           overrideBatas: runtime.peran === 'pemilik',
         },
         runtime.peran,
+        runtime.warungId,
       );
 
       if (!runtime.createdHargaRequestIds.includes(req.id)) {
         runtime.createdHargaRequestIds.push(req.id);
       }
 
-      const result = await deps.hargaService.ajukanApproval(req.id);
+      const result = await deps.hargaService.ajukanApproval(
+        req.id,
+        runtime.warungId,
+      );
       if (!runtime.createdApprovalIds.includes(result.approval.id)) {
         runtime.createdApprovalIds.push(result.approval.id);
       }
@@ -104,7 +112,10 @@ export function createApprovalTools(deps: ApprovalToolsDeps) {
     }),
     execute: async (input, context) => {
       const runtime = getAgentRuntime(context?.requestContext);
-      const result = await deps.kontenService.ajukanApproval(input.teksId);
+      const result = await deps.kontenService.ajukanApproval(
+        input.teksId,
+        runtime.warungId,
+      );
 
       if (!runtime.createdApprovalIds.includes(result.approval.id)) {
         runtime.createdApprovalIds.push(result.approval.id);

@@ -1242,6 +1242,7 @@ export class EvaluasiService {
           });
 
           const approval = await this.approvalService.requestApprovalInTx(tx, {
+            warungId: ev.warungId ?? null,
             jenis: JenisApproval.ubah_harga,
             targetTipe: 'permintaan_ubah_harga',
             targetId: perm.id,
@@ -1250,7 +1251,6 @@ export class EvaluasiService {
               menuId: item.menuId,
               hargaLama,
               hargaBaru,
-              dasarEvaluasi: priceSignal.dasarEvaluasi,
             },
           });
 
@@ -1390,6 +1390,7 @@ export class EvaluasiService {
   async evaluatePostPriceImpact(menuId: string) {
     const monitor = await this.prisma.pemantauanHarga.findFirst({
       where: { menuId, status: 'DIPANTAU' },
+      include: { menu: { select: { warungId: true } } },
       orderBy: { dibuatPada: 'desc' },
     });
     if (!monitor) return null;
@@ -1454,6 +1455,7 @@ export class EvaluasiService {
           },
         });
         const approval = await this.approvalService.requestApprovalInTx(tx, {
+          warungId: monitor.menu?.warungId ?? null,
           jenis: JenisApproval.ubah_harga,
           targetTipe: 'permintaan_ubah_harga',
           targetId: perm.id,

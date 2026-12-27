@@ -24,12 +24,19 @@ export class HargaService {
   async createRequest(
     dto: CreatePermintaanUbahHargaDto,
     actorRole: PeranPengguna,
+    warungId?: string | null,
   ) {
     const menu = await this.prisma.menu.findUnique({
       where: { id: dto.menuId },
     });
     if (!menu) {
       throw new DomainException('NOT_FOUND', 'Menu tidak ditemukan');
+    }
+    if (warungId && menu.warungId && menu.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Menu bukan milik warung ini',
+      );
     }
 
     const hargaLama = Number(menu.hargaJual);
@@ -81,14 +88,22 @@ export class HargaService {
     });
   }
 
-  async ajukanApproval(id: string) {
+  async ajukanApproval(id: string, warungId?: string | null) {
     const req = await this.prisma.permintaanUbahHarga.findUnique({
       where: { id },
+      include: { menu: { select: { warungId: true } } },
     });
     if (!req) {
       throw new DomainException(
         'NOT_FOUND',
         'Permintaan ubah harga tidak ditemukan',
+      );
+    }
+    const targetWarungId = req.menu?.warungId ?? warungId ?? null;
+    if (warungId && req.menu?.warungId && req.menu.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Permintaan ubah harga bukan milik warung ini',
       );
     }
     if (req.status !== StatusPermintaanUbahHarga.draft) {
@@ -102,6 +117,7 @@ export class HargaService {
 
     return this.prisma.$transaction(async (tx) => {
       const approval = await this.approvalService.requestApprovalInTx(tx, {
+        warungId: targetWarungId,
         jenis: JenisApproval.ubah_harga,
         targetTipe: 'permintaan_ubah_harga',
         targetId: req.id,
@@ -120,14 +136,21 @@ export class HargaService {
     });
   }
 
-  async terapkan(id: string) {
+  async terapkan(id: string, warungId?: string | null) {
     const req = await this.prisma.permintaanUbahHarga.findUnique({
       where: { id },
+      include: { menu: { select: { warungId: true } } },
     });
     if (!req) {
       throw new DomainException(
         'NOT_FOUND',
         'Permintaan ubah harga tidak ditemukan',
+      );
+    }
+    if (warungId && req.menu?.warungId && req.menu.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Permintaan ubah harga bukan milik warung ini',
       );
     }
 

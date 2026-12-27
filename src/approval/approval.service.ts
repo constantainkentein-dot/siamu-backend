@@ -73,9 +73,18 @@ export class ApprovalService {
       JSON.stringify(params.payload),
     ) as Prisma.InputJsonValue;
 
+    let resolvedWarungId = params.warungId ?? null;
+    if (!resolvedWarungId) {
+      resolvedWarungId = await this.resolveTargetWarungIdInTx(
+        tx,
+        params.targetTipe,
+        params.targetId,
+      );
+    }
+
     return tx.approval.create({
       data: {
-        warungId: params.warungId ?? null,
+        warungId: resolvedWarungId,
         jenis: params.jenis,
         targetTipe: params.targetTipe,
         targetId: params.targetId,
@@ -85,6 +94,38 @@ export class ApprovalService {
         berlakuSampai,
       },
     });
+  }
+
+  private async resolveTargetWarungIdInTx(
+    tx: Prisma.TransactionClient,
+    targetTipe: ApprovalTargetTipe,
+    targetId: string,
+  ): Promise<string | null> {
+    if (targetTipe === 'pesanan' && tx.pesanan?.findUnique) {
+      const row = await tx.pesanan.findUnique({
+        where: { id: targetId },
+        select: { warungId: true },
+      });
+      return row?.warungId ?? null;
+    }
+    if (
+      targetTipe === 'permintaan_ubah_harga' &&
+      tx.permintaanUbahHarga?.findUnique
+    ) {
+      const row = await tx.permintaanUbahHarga.findUnique({
+        where: { id: targetId },
+        select: { menu: { select: { warungId: true } } },
+      });
+      return row?.menu?.warungId ?? null;
+    }
+    if (targetTipe === 'konten_menu' && tx.kontenMenu?.findUnique) {
+      const row = await tx.kontenMenu.findUnique({
+        where: { id: targetId },
+        select: { menuHarian: { select: { warungId: true } } },
+      });
+      return row?.menuHarian?.warungId ?? null;
+    }
+    return null;
   }
 
   async invalidateOpenApprovalsInTx(

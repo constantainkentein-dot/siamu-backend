@@ -22,13 +22,19 @@ export class KontenService {
     private readonly approvalService: ApprovalService,
   ) {}
 
-  async create(dto: CreateKontenMenuDto) {
+  async create(dto: CreateKontenMenuDto, warungId?: string | null) {
     const mh = await this.prisma.menuHarian.findUnique({
       where: { id: dto.menuHarianId },
       include: { items: { include: { menu: true } } },
     });
     if (!mh) {
       throw new DomainException('NOT_FOUND', 'Menu harian tidak ditemukan');
+    }
+    if (warungId && mh.warungId && mh.warungId !== warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Menu harian bukan milik warung ini',
+      );
     }
     if (mh.status === StatusMenuHarian.ditolak) {
       throw new DomainException(
@@ -71,7 +77,7 @@ export class KontenService {
     });
   }
 
-  async ajukanApproval(id: string) {
+  async ajukanApproval(id: string, warungId?: string | null) {
     const konten = await this.prisma.kontenMenu.findUnique({
       where: { id },
       include: {
@@ -82,6 +88,17 @@ export class KontenService {
     });
     if (!konten) {
       throw new DomainException('NOT_FOUND', 'Konten menu tidak ditemukan');
+    }
+    const targetWarungId = konten.menuHarian?.warungId ?? warungId ?? null;
+    if (
+      warungId &&
+      konten.menuHarian?.warungId &&
+      konten.menuHarian.warungId !== warungId
+    ) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Konten menu bukan milik warung ini',
+      );
     }
     if (konten.status !== StatusKontenMenu.draft) {
       throw new DomainException(
@@ -103,6 +120,7 @@ export class KontenService {
 
     return this.prisma.$transaction(async (tx) => {
       const approval = await this.approvalService.requestApprovalInTx(tx, {
+        warungId: targetWarungId,
         jenis: JenisApproval.publikasi_menu,
         targetTipe: 'konten_menu',
         targetId: konten.id,
@@ -121,7 +139,7 @@ export class KontenService {
     });
   }
 
-  async publikasi(id: string) {
+  async publikasi(id: string, warungId?: string | null) {
     const konten = await this.prisma.kontenMenu.findUnique({
       where: { id },
       include: {
@@ -132,6 +150,16 @@ export class KontenService {
     });
     if (!konten) {
       throw new DomainException('NOT_FOUND', 'Konten menu tidak ditemukan');
+    }
+    if (
+      warungId &&
+      konten.menuHarian?.warungId &&
+      konten.menuHarian.warungId !== warungId
+    ) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Konten menu bukan milik warung ini',
+      );
     }
 
     const currentPayload = this.buildCanonicalPayload(konten);
@@ -151,10 +179,23 @@ export class KontenService {
     );
   }
 
-  async tandaiTerbit(id: string) {
-    const konten = await this.prisma.kontenMenu.findUnique({ where: { id } });
+  async tandaiTerbit(id: string, warungId?: string | null) {
+    const konten = await this.prisma.kontenMenu.findUnique({
+      where: { id },
+      include: { menuHarian: { select: { warungId: true } } },
+    });
     if (!konten) {
       throw new DomainException('NOT_FOUND', 'Konten menu tidak ditemukan');
+    }
+    if (
+      warungId &&
+      konten.menuHarian?.warungId &&
+      konten.menuHarian.warungId !== warungId
+    ) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Konten menu bukan milik warung ini',
+      );
     }
     if (konten.status !== StatusKontenMenu.disetujui) {
       throw new DomainException(

@@ -1443,15 +1443,21 @@ export class AgentService {
     if (!approval) {
       throw new DomainException('NOT_FOUND', 'Approval tidak ditemukan');
     }
+    if (actor.warungId && approval.warungId && approval.warungId !== actor.warungId) {
+      throw new DomainException(
+        'FORBIDDEN_ROLE',
+        'Approval bukan milik warung ini',
+      );
+    }
 
     if (approval.jenis === JenisApproval.kirim_pesanan) {
-      return this.pesananService.kirim(approval.targetId);
+      return this.pesananService.kirim(approval.targetId, actor.warungId);
     }
     if (approval.jenis === JenisApproval.ubah_harga) {
-      return this.hargaService.terapkan(approval.targetId);
+      return this.hargaService.terapkan(approval.targetId, actor.warungId);
     }
     if (approval.jenis === JenisApproval.publikasi_menu) {
-      return this.kontenService.publikasi(approval.targetId);
+      return this.kontenService.publikasi(approval.targetId, actor.warungId);
     }
 
     throw new DomainException(
