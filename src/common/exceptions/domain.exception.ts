@@ -22,7 +22,9 @@ export type ErrorCode =
   | 'SESI_KEDALUWARSA'
   | 'JAWABAN_TIDAK_VALID'
   | 'NOT_FOUND'
-  | 'UNAUTHORIZED';
+  | 'UNAUTHORIZED'
+  | 'DEMO_RESET_DISABLED'
+  | 'DEMO_ACCOUNT_REQUIRED';
 
 const ERROR_STATUS_MAP: Record<ErrorCode, number> = {
   VALIDATION_FAILED: HttpStatus.UNPROCESSABLE_ENTITY,
@@ -47,6 +49,8 @@ const ERROR_STATUS_MAP: Record<ErrorCode, number> = {
   JAWABAN_TIDAK_VALID: HttpStatus.UNPROCESSABLE_ENTITY,
   NOT_FOUND: HttpStatus.NOT_FOUND,
   UNAUTHORIZED: HttpStatus.UNAUTHORIZED,
+  DEMO_RESET_DISABLED: HttpStatus.FORBIDDEN,
+  DEMO_ACCOUNT_REQUIRED: HttpStatus.FORBIDDEN,
 };
 
 export class DomainException extends HttpException {

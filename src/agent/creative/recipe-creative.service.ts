@@ -26,7 +26,7 @@ import {
 import { AgentMemoryService } from '../memory/agent-memory.service.js';
 import {
   hasConfiguredLlmCredentials,
-  pickAgentModel,
+  pickAgentModelForAgent,
   resolveAgentModelLabel,
 } from '../model/agent-model.factory.js';
 import { CostGuardService } from '../policies/cost-guard.service.js';
@@ -344,7 +344,7 @@ export class RecipeCreativeService {
 
     if (!shouldSimulate) {
       try {
-        const model = pickAgentModel('creative', modelOverride);
+        const model = pickAgentModelForAgent('creative', modelOverride);
         const memory = this.agentMemory?.getPlannerMemory();
         const agent = new Agent({
           id: 'menu-steps-generator-agent',
@@ -476,7 +476,7 @@ export class RecipeCreativeService {
     capturedImages: WebImageCandidate[];
     imageToolCalled: boolean;
   }> {
-    const model = pickAgentModel('creative', params.modelOverride);
+    const model = pickAgentModelForAgent('creative', params.modelOverride);
     const memory = this.agentMemory?.getPlannerMemory();
     const capturedImages: WebImageCandidate[] = [];
     const seenUrls = new Set<string>();

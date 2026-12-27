@@ -1,3 +1,4 @@
+import type { ModelWithRetries } from '@mastra/core/agent';
 import type { MastraModelConfig } from '@mastra/core/llm';
 
 export const DEFAULT_AGENT_MODEL = 'google/gemini-3.5-flash-lite';
@@ -8,6 +9,7 @@ export type AgentModelTier = 'default' | 'creative';
 export type ResolvedAgentModel =
   | string
   | { id: `${string}/${string}`; apiKey?: string; url?: string };
+export type AgentModelSelection = MastraModelConfig | ModelWithRetries[];
 
 /**
  * Resolve Google AI Studio API key from either Mastra's canonical env var
@@ -21,9 +23,34 @@ export function getGoogleApiKey(): string | undefined {
 }
 
 /**
- * Check whether at least one official LLM credential / gateway is configured.
+ * Resolve optional backup OpenAI-compatible provider (different provider such as
+ * Groq, OpenRouter, Together, or self-hosted vLLM) for Mastra native failover.
  */
-export function hasConfiguredLlmCredentials(): boolean {
+export function resolveBackupAgentModel(
+  tier: AgentModelTier = 'default',
+): ResolvedAgentModel | null {
+  const backupUrl = process.env.BACKUP_LLM_BASE_URL?.trim();
+  const backupApiKey = process.env.BACKUP_LLM_API_KEY?.trim();
+  if (!backupUrl || !backupApiKey) {
+    return null;
+  }
+
+  const providerId = process.env.BACKUP_LLM_PROVIDER_ID?.trim() || 'backup';
+  const rawModelId =
+    tier === 'creative'
+      ? process.env.BACKUP_LLM_MODEL_CREATIVE?.trim() ||
+        process.env.BACKUP_LLM_MODEL?.trim() ||
+        resolveAgentModelId(tier)
+      : process.env.BACKUP_LLM_MODEL?.trim() || resolveAgentModelId(tier);
+
+  return {
+    id: normalizeGatewayModelId(rawModelId, providerId),
+    url: backupUrl,
+    apiKey: backupApiKey,
+  };
+}
+
+function hasPrimaryLlmCredentials(): boolean {
   const hasCustomGateway = Boolean(
     process.env.LLM_BASE_URL?.trim() && process.env.LLM_API_KEY?.trim(),
   );
@@ -34,6 +61,19 @@ export function hasConfiguredLlmCredentials(): boolean {
       process.env.ANTHROPIC_API_KEY?.trim() ||
       process.env.MASTRA_GATEWAY_API_KEY?.trim(),
   );
+}
+
+/**
+ * Check whether at least one official LLM credential / gateway (primary or backup) is configured.
+ */
+export function hasConfiguredLlmCredentials(): boolean {
+  return Boolean(
+    hasPrimaryLlmCredentials() || resolveBackupAgentModel('default'),
+  );
+}
+
+export function hasBackupLlmConfigured(): boolean {
+  return resolveBackupAgentModel('default') !== null;
 }
 
 function normalizeGatewayModelId(rawId: string, providerPrefix: string): `${string}/${string}` {
@@ -134,6 +174,34 @@ export function resolveAgentModel(
   return normalizedGoogleId;
 }
 
+export function resolveAgentModelFallbackChain(
+  tier: AgentModelTier = 'default',
+): ResolvedAgentModel | ModelWithRetries[] {
+  const backup = resolveBackupAgentModel(tier);
+  if (!backup) {
+    return resolveAgentModel(tier);
+  }
+
+  // If only backup provider credentials are configured, route directly to backup
+  if (!hasPrimaryLlmCredentials()) {
+    return backup;
+  }
+
+  const primary = resolveAgentModel(tier);
+  return [
+    {
+      id: 'primary',
+      model: primary as MastraModelConfig,
+      maxRetries: 1,
+    },
+    {
+      id: 'backup',
+      model: backup as MastraModelConfig,
+      maxRetries: 1,
+    },
+  ];
+}
+
 export function pickAgentModel(
   tier: AgentModelTier,
   override?: unknown,
@@ -144,20 +212,60 @@ export function pickAgentModel(
   return resolveAgentModel(tier) as MastraModelConfig;
 }
 
+/**
+ * Pick model config for Mastra `Agent` constructors, enabling native
+ * multi-provider failover (`ModelWithRetries[]`) whenever `BACKUP_LLM_*` is configured.
+ */
+export function pickAgentModelForAgent(
+  tier: AgentModelTier,
+  override?: unknown,
+): AgentModelSelection {
+  if (override) {
+    return override as AgentModelSelection;
+  }
+  return resolveAgentModelFallbackChain(tier) as AgentModelSelection;
+}
+
+function formatSingleModelLabel(model: unknown): string | null {
+  if (typeof model === 'string') {
+    return model;
+  }
+  if (
+    model &&
+    typeof model === 'object' &&
+    'id' in model &&
+    typeof (model as { id?: unknown }).id === 'string'
+  ) {
+    return (model as { id: string }).id;
+  }
+  return null;
+}
+
 export function resolveAgentModelLabel(
   tier: AgentModelTier = 'default',
   override?: unknown,
 ): string {
-  if (typeof override === 'string') {
-    return override;
-  }
-  if (override && typeof override === 'object' && 'id' in override && typeof (override as { id?: unknown }).id === 'string') {
-    return (override as { id: string }).id;
+  if (Array.isArray(override) && override.length > 0) {
+    const first = override[0] as { model?: unknown };
+    const firstLabel = formatSingleModelLabel(first?.model) ?? 'primary';
+    if (override.length > 1) {
+      const second = override[1] as { model?: unknown };
+      const secondLabel = formatSingleModelLabel(second?.model) ?? 'backup';
+      return `${firstLabel} (failover: ${secondLabel})`;
+    }
+    return firstLabel;
   }
 
-  const resolved = resolveAgentModel(tier);
-  if (typeof resolved === 'string') {
-    return resolved;
+  const overrideLabel = formatSingleModelLabel(override);
+  if (overrideLabel) {
+    return overrideLabel;
   }
-  return resolved.id;
+
+  const resolved = resolveAgentModelFallbackChain(tier);
+  if (Array.isArray(resolved)) {
+    const primaryLabel = formatSingleModelLabel(resolved[0]?.model) ?? 'primary';
+    const backupLabel = formatSingleModelLabel(resolved[1]?.model) ?? 'backup';
+    return `${primaryLabel} (failover: ${backupLabel})`;
+  }
+  return formatSingleModelLabel(resolved) ?? DEFAULT_AGENT_MODEL;
 }

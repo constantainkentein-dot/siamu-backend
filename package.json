@@ -1,10 +1,10 @@
 {
   "name": "siamu-backend",
-  "version": "0.0.1",
-  "description": "",
-  "author": "",
-  "private": true,
-  "license": "UNLICENSED",
+  "version": "1.0.0",
+  "description": "DapurBijak / SIAMU — Agentic Menu, FEFO Stock, Deterministic HPP & HITL Approval Backend for Indonesian Warung Makan",
+  "author": "Tim DapurBijak / SIAMU",
+  "private": false,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "nest build",

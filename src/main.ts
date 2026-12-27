@@ -72,6 +72,7 @@ async function bootstrap() {
     .addTag('Evaluasi Harian', 'Evaluasi harian adaptif, SSE stream, dan saran penyesuaian (SRS-02)')
     .addTag('Kuesioner', 'Sesi kuesioner dinamis dan konfirmasi pra-produksi')
     .addTag('Agent AI (Mastra)', 'Orkestrasi agen perencana menu, jejak tool call, ekstraksi nota, dan eksekutor R2')
+    .addTag('Demo', 'Reset cepat data sintetis akun demo warung untuk uji coba & penjurian')
     .build();
 
   const document = SwaggerModule.createDocument(app, swaggerConfig);

@@ -19,7 +19,7 @@ import {
 } from '../agent.context.js';
 import {
   DEFAULT_AGENT_MODEL,
-  pickAgentModel,
+  pickAgentModelForAgent,
 } from '../model/agent-model.factory.js';
 
 const logger = new Logger('MenuPlannerAgent');
@@ -28,7 +28,18 @@ export { DEFAULT_AGENT_MODEL };
 const DEFAULT_RATE_LIMIT_WAIT_MS = 62_000;
 const MIN_RATE_LIMIT_WAIT_MS = 5_000;
 const MAX_RATE_LIMIT_WAIT_MS = 120_000;
+const DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 15_000;
 const RATE_LIMIT_CUSHION_MS = 1_500;
+
+export function getConfiguredMaxRateLimitWaitMs(): number {
+  const raw = process.env.AGENT_MAX_RATE_LIMIT_WAIT_MS?.trim();
+  if (!raw) return DEFAULT_MAX_RATE_LIMIT_WAIT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return DEFAULT_MAX_RATE_LIMIT_WAIT_MS;
+  }
+  return Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.floor(parsed));
+}
 
 export const MENU_PLANNER_INSTRUCTIONS = `
 Anda adalah Agen Perencana Menu & Stok DapurBijak untuk warung makan.
@@ -354,16 +365,31 @@ export function isTransientAvailabilityError(error: unknown): boolean {
 
 export function createRateLimitRetryProcessor(opts?: {
   maxRetries?: number;
+  maxRateLimitWaitMs?: number;
   delayMsOverride?: (args: ProcessAPIErrorArgs) => number | Promise<number>;
 }) {
-  const maxRetries = opts?.maxRetries ?? 10;
+  const maxRetries = opts?.maxRetries ?? 4;
 
   return new StreamErrorRetryProcessor({
     maxRetries,
     maxRetryAfterMs: MAX_RATE_LIMIT_WAIT_MS,
     matchers: [
       {
-        match: isRateLimitError,
+        match: (error) => {
+          if (!isRateLimitError(error)) return false;
+          if (opts?.delayMsOverride) return true;
+          const maxWait =
+            opts?.maxRateLimitWaitMs ?? getConfiguredMaxRateLimitWaitMs();
+          if (maxWait <= 0) return false;
+          const requiredWait = extractRateLimitDelayMs(error);
+          if (requiredWait > maxWait) {
+            logger.warn(
+              `Rate limit requires ${requiredWait}ms (> AGENT_MAX_RATE_LIMIT_WAIT_MS=${maxWait}ms); skipping long wait for fast failover/fallback.`,
+            );
+            return false;
+          }
+          return true;
+        },
         maxRetries,
         delayMs: (args) =>
           opts?.delayMsOverride
@@ -381,11 +407,19 @@ export function createRateLimitRetryProcessor(opts?: {
         },
       },
       {
-        match: isTransientAvailabilityError,
-        maxRetries: 4,
+        match: (error) => {
+          if (!isTransientAvailabilityError(error)) return false;
+          if (opts?.delayMsOverride) return true;
+          const maxWait =
+            opts?.maxRateLimitWaitMs ?? getConfiguredMaxRateLimitWaitMs();
+          return maxWait >= 5_000;
+        },
+        maxRetries: 2,
         delayMs: (args) => {
           if (opts?.delayMsOverride) return opts.delayMsOverride(args);
-          return Math.min(30_000, 10_000 * (args.retryCount + 1));
+          const maxWait =
+            opts?.maxRateLimitWaitMs ?? getConfiguredMaxRateLimitWaitMs();
+          return Math.min(maxWait, 5_000 * (args.retryCount + 1));
         },
         onRetry: ({ stepNumber, retryCount, delayMs, requestContext }) => {
           const runtime = getOptionalAgentRuntime(requestContext);
@@ -394,7 +428,7 @@ export function createRateLimitRetryProcessor(opts?: {
             runtime.totalRateLimitWaitMs += delayMs;
           }
           logger.warn(
-            `Model temporarily unavailable (503/high demand) (runId=${runtime?.runId ?? 'n/a'}, step=${stepNumber}, retry=${retryCount + 1}/4). Waiting ${delayMs}ms before resuming the same loop...`,
+            `Model temporarily unavailable (503/high demand) (runId=${runtime?.runId ?? 'n/a'}, step=${stepNumber}, retry=${retryCount + 1}/2). Waiting ${delayMs}ms before resuming the same loop...`,
           );
         },
       },
@@ -407,7 +441,12 @@ export function createMenuPlannerAgent(
   memory?: MastraMemory,
 ) {
   const tier = process.env.AGENT_MODEL_CREATIVE?.trim() ? 'creative' : 'default';
-  const model = pickAgentModel(tier);
+  const model = pickAgentModelForAgent(tier);
+  const envMaxRetries = Number(process.env.AGENT_RATE_LIMIT_MAX_RETRIES);
+  const maxRetries =
+    Number.isInteger(envMaxRetries) && envMaxRetries >= 1 && envMaxRetries <= 10
+      ? envMaxRetries
+      : 4;
 
   return new Agent<
     'menu-planner-agent',
@@ -431,8 +470,8 @@ export function createMenuPlannerAgent(
       new DapurBijakInputGuardProcessor(),
     ],
     outputProcessors: [new DapurBijakOutputGuardProcessor()],
-    errorProcessors: [createRateLimitRetryProcessor({ maxRetries: 10 })],
-    maxProcessorRetries: 10,
+    errorProcessors: [createRateLimitRetryProcessor({ maxRetries })],
+    maxProcessorRetries: maxRetries,
     defaultOptions: {
       maxSteps: 25,
     },

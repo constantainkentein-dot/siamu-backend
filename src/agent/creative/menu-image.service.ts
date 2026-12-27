@@ -22,7 +22,7 @@ import {
   getGoogleApiKey,
   hasConfiguredLlmCredentials,
   normalizeGoogleImageModelId,
-  pickAgentModel,
+  pickAgentModelForAgent,
   resolveAgentModelLabel,
 } from '../model/agent-model.factory.js';
 import { CostGuardService } from '../policies/cost-guard.service.js';
@@ -494,7 +494,7 @@ export class MenuImageService {
       },
     });
 
-    const model = pickAgentModel('default');
+    const model = pickAgentModelForAgent('default');
     const modelLabel = resolveAgentModelLabel('default', model);
 
     try {

@@ -79,10 +79,18 @@ spec:
               value: gemini-3.1-flash-image
             - name: DEMO_MODE
               value: "false"
+            - name: DEMO_RESET_ENABLED
+              value: "true"
+            - name: DOCS_PUBLIC
+              value: "true"
             - name: AGENT_KILL_SWITCH
               value: "false"
             - name: AGENT_MAX_TOKENS_PER_RUN
               value: "15000"
+            - name: AGENT_MAX_RATE_LIMIT_WAIT_MS
+              value: "15000"
+            - name: AGENT_RATE_LIMIT_MAX_RETRIES
+              value: "4"
             - name: UPLOAD_DIR
               value: /app/uploads
             - name: MASTRA_MEMORY_DRIVER

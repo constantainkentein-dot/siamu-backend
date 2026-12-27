@@ -8,6 +8,7 @@ import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { IdempotencyInterceptor } from './common/interceptors/idempotency.interceptor.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
+import { DemoModule } from './demo/demo.module.js';
 import { EvaluasiModule } from './evaluasi/evaluasi.module.js';
 import { HargaModule } from './harga/harga.module.js';
 import { HppModule } from './hpp/hpp.module.js';
@@ -42,6 +43,7 @@ import { StorageModule } from './storage/storage.module.js';
     KuesionerModule,
     EvaluasiModule,
     AgentModule,
+    DemoModule,
   ],
   controllers: [AppController],
   providers: [

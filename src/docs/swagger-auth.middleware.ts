@@ -119,8 +119,6 @@ export function swaggerAuthMiddleware(
   res: Response,
   next: NextFunction,
 ) {
-  const { user: expectedUser, pass: expectedPass } = getExpectedCredentials();
-  const expectedToken = computeSessionToken(expectedUser, expectedPass);
   const requestPath = getRequestPath(req);
   const docsBasePath = getDocsBasePath(req);
   const loginPath = `${docsBasePath}/login`;
@@ -128,6 +126,19 @@ export function swaggerAuthMiddleware(
     requestPath === '/docs/login' ||
     requestPath === loginPath ||
     req.path === '/login';
+
+  // Allow public read-only Swagger browsing when DOCS_PUBLIC=true (e.g., hackathon evaluation without auth barrier)
+  if (process.env.DOCS_PUBLIC === 'true') {
+    if (isLoginRoute) {
+      res.redirect(302, `${docsBasePath}/`);
+      return;
+    }
+    next();
+    return;
+  }
+
+  const { user: expectedUser, pass: expectedPass } = getExpectedCredentials();
+  const expectedToken = computeSessionToken(expectedUser, expectedPass);
 
   // Handle POST /docs/login form submission
   if (req.method === 'POST' && isLoginRoute) {

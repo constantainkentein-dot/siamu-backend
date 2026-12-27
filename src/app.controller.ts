@@ -1,6 +1,7 @@
 import { Controller, Get, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { AppService } from './app.service.js';
+import { hasBackupLlmConfigured } from './agent/model/agent-model.factory.js';
 import { Public } from './auth/decorators/public.decorator.js';
 import { PrismaService } from './prisma/prisma.service.js';
 
@@ -43,6 +44,9 @@ export class AppController {
       status: 'ok',
       db: this.prisma ? 'up' : 'unconfigured',
       demoMode: process.env.DEMO_MODE === 'true',
+      demoResetEnabled: process.env.DEMO_RESET_ENABLED !== 'false',
+      docsPublic: process.env.DOCS_PUBLIC === 'true',
+      failoverConfigured: hasBackupLlmConfigured(),
       killSwitch: process.env.AGENT_KILL_SWITCH === 'true',
       timestamp: new Date().toISOString(),
     };

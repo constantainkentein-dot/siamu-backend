@@ -1,14 +1,22 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  createRateLimitRetryProcessor,
+  getConfiguredMaxRateLimitWaitMs,
+} from '../agents/menu.planner.agent.js';
+import {
   DEFAULT_AGENT_MODEL,
   DEFAULT_CREATIVE_MODEL,
   DEFAULT_IMAGE_GEN_MODEL,
   getGoogleApiKey,
+  hasBackupLlmConfigured,
   hasConfiguredLlmCredentials,
   normalizeGoogleImageModelId,
   normalizeGoogleRestModelId,
+  pickAgentModelForAgent,
   resolveAgentModel,
+  resolveAgentModelFallbackChain,
   resolveAgentModelLabel,
+  resolveBackupAgentModel,
 } from './agent-model.factory.js';
 
 const ENV_KEYS = [
@@ -24,6 +32,12 @@ const ENV_KEYS = [
   'LLM_PROVIDER_ID',
   'LLM_MODEL',
   'LLM_MODEL_CREATIVE',
+  'BACKUP_LLM_BASE_URL',
+  'BACKUP_LLM_API_KEY',
+  'BACKUP_LLM_PROVIDER_ID',
+  'BACKUP_LLM_MODEL',
+  'BACKUP_LLM_MODEL_CREATIVE',
+  'AGENT_MAX_RATE_LIMIT_WAIT_MS',
 ] as const;
 
 describe('agent-model.factory', () => {
@@ -134,5 +148,80 @@ describe('agent-model.factory', () => {
     expect(normalizeGoogleImageModelId('gemini-2.5-flash-image')).toBe(
       DEFAULT_IMAGE_GEN_MODEL,
     );
+  });
+
+  it('builds Mastra native multi-provider failover chain when BACKUP_LLM_* is configured alongside primary', () => {
+    clearAllModelEnv();
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'goog-key';
+    process.env.BACKUP_LLM_BASE_URL = 'https://api.groq.com/openai/v1';
+    process.env.BACKUP_LLM_API_KEY = 'gsk-backup-key';
+    process.env.BACKUP_LLM_PROVIDER_ID = 'groq';
+    process.env.BACKUP_LLM_MODEL = 'llama-3.3-70b-versatile';
+
+    expect(hasConfiguredLlmCredentials()).toBe(true);
+    expect(hasBackupLlmConfigured()).toBe(true);
+    expect(resolveBackupAgentModel('default')).toEqual({
+      id: 'groq/llama-3.3-70b-versatile',
+      url: 'https://api.groq.com/openai/v1',
+      apiKey: 'gsk-backup-key',
+    });
+
+    const chain = resolveAgentModelFallbackChain('default');
+    expect(Array.isArray(chain)).toBe(true);
+    expect(chain).toEqual([
+      {
+        id: 'primary',
+        model: { id: DEFAULT_AGENT_MODEL, apiKey: 'goog-key' },
+        maxRetries: 1,
+      },
+      {
+        id: 'backup',
+        model: {
+          id: 'groq/llama-3.3-70b-versatile',
+          url: 'https://api.groq.com/openai/v1',
+          apiKey: 'gsk-backup-key',
+        },
+        maxRetries: 1,
+      },
+    ]);
+
+    expect(resolveAgentModelLabel('default')).toBe(
+      `${DEFAULT_AGENT_MODEL} (failover: groq/llama-3.3-70b-versatile)`,
+    );
+    expect(pickAgentModelForAgent('default')).toEqual(chain);
+  });
+
+  it('routes directly to BACKUP_LLM_* when no primary provider key is set', () => {
+    clearAllModelEnv();
+    process.env.BACKUP_LLM_BASE_URL = 'https://openrouter.ai/api/v1';
+    process.env.BACKUP_LLM_API_KEY = 'sk-or-only';
+    process.env.BACKUP_LLM_MODEL = 'openai/gpt-4o-mini';
+
+    expect(hasConfiguredLlmCredentials()).toBe(true);
+    expect(resolveAgentModelFallbackChain('default')).toEqual({
+      id: 'openai/gpt-4o-mini',
+      url: 'https://openrouter.ai/api/v1',
+      apiKey: 'sk-or-only',
+    });
+  });
+
+  it('respects AGENT_MAX_RATE_LIMIT_WAIT_MS so long 429 waits fail over fast instead of hanging', async () => {
+    clearAllModelEnv();
+    process.env.AGENT_MAX_RATE_LIMIT_WAIT_MS = '12000';
+    expect(getConfiguredMaxRateLimitWaitMs()).toBe(12_000);
+
+    const processor = createRateLimitRetryProcessor({ maxRetries: 2 });
+    let retried = false;
+    await processor.processAPIError({
+      error: Object.assign(new Error('429 Too Many Requests. Please retry in 60s'), {
+        statusCode: 429,
+      }),
+      stepNumber: 1,
+      retryCount: 0,
+      retry: () => {
+        retried = true;
+      },
+    } as any);
+    expect(retried).toBe(false);
   });
 });
