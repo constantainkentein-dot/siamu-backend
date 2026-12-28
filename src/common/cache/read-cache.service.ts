@@ -32,38 +32,48 @@ export class ReadCacheService {
   private readonly entries = new Map<string, CacheEntry>();
   private readonly inflight = new Map<string, Promise<unknown>>();
   private readonly scopeGeneration = new Map<string, number>();
-  private readonly maxEntries: number;
-  private readonly defaultTtlMs: number;
-  private readonly authTtlMs: number;
+  private maxEntries: number;
+  private defaultTtlMs: number;
+  private authTtlMs: number;
 
-  constructor(opts?: {
-    defaultTtlMs?: number;
-    authTtlMs?: number;
-    maxEntries?: number;
-  }) {
+  constructor() {
     const isTestEnv = Boolean(process.env.VITEST);
     const envReadTtl = process.env.READ_CACHE_TTL_MS;
     const envAuthTtl = process.env.AUTH_CACHE_TTL_MS;
 
     this.defaultTtlMs =
-      opts?.defaultTtlMs !== undefined
-        ? opts.defaultTtlMs
-        : envReadTtl !== undefined
-          ? Math.max(0, Number(envReadTtl) || 0)
-          : isTestEnv
-            ? 0
-            : 10_000;
+      envReadTtl !== undefined
+        ? Math.max(0, Number(envReadTtl) || 0)
+        : isTestEnv
+          ? 0
+          : 10_000;
 
     this.authTtlMs =
-      opts?.authTtlMs !== undefined
-        ? opts.authTtlMs
-        : envAuthTtl !== undefined
-          ? Math.max(0, Number(envAuthTtl) || 0)
-          : isTestEnv
-            ? 0
-            : 15_000;
+      envAuthTtl !== undefined
+        ? Math.max(0, Number(envAuthTtl) || 0)
+        : isTestEnv
+          ? 0
+          : 15_000;
 
-    this.maxEntries = opts?.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    this.maxEntries = DEFAULT_MAX_ENTRIES;
+  }
+
+  static createWithOptions(opts: {
+    defaultTtlMs?: number;
+    authTtlMs?: number;
+    maxEntries?: number;
+  }): ReadCacheService {
+    const instance = new ReadCacheService();
+    if (opts.defaultTtlMs !== undefined) {
+      instance.defaultTtlMs = opts.defaultTtlMs;
+    }
+    if (opts.authTtlMs !== undefined) {
+      instance.authTtlMs = opts.authTtlMs;
+    }
+    if (opts.maxEntries !== undefined) {
+      instance.maxEntries = opts.maxEntries;
+    }
+    return instance;
   }
 
   getDefaultTtlMs(): number {

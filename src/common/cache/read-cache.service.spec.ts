@@ -1,9 +1,25 @@
+import { Test } from '@nestjs/testing';
 import { describe, expect, it, vi } from 'vitest';
+import { CacheInvalidationInterceptor } from './cache-invalidation.interceptor.js';
+import { ReadCacheModule } from './read-cache.module.js';
 import { ReadCacheService } from './read-cache.service.js';
 
 describe('ReadCacheService', () => {
+  it('resolves cleanly through NestJS DI container (ReadCacheModule + CacheInvalidationInterceptor)', async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [ReadCacheModule],
+      providers: [CacheInvalidationInterceptor],
+    }).compile();
+
+    const cache = moduleRef.get(ReadCacheService);
+    const interceptor = moduleRef.get(CacheInvalidationInterceptor);
+    expect(cache).toBeInstanceOf(ReadCacheService);
+    expect(interceptor).toBeInstanceOf(CacheInvalidationInterceptor);
+    await moduleRef.close();
+  });
+
   it('coalesces 100 concurrent cold requests into a single loader execution (singleflight)', async () => {
-    const cache = new ReadCacheService({ defaultTtlMs: 10_000 });
+    const cache = ReadCacheService.createWithOptions({ defaultTtlMs: 10_000 });
     const loader = vi.fn(async () => {
       await new Promise((r) => setTimeout(r, 20));
       return { totalBahanAktif: 12 };
@@ -32,7 +48,7 @@ describe('ReadCacheService', () => {
   });
 
   it('isolates cache entries per warungId and invalidates only the target warung', async () => {
-    const cache = new ReadCacheService({ defaultTtlMs: 10_000 });
+    const cache = ReadCacheService.createWithOptions({ defaultTtlMs: 10_000 });
     let countA = 0;
     let countB = 0;
 
@@ -64,7 +80,7 @@ describe('ReadCacheService', () => {
   });
 
   it('prevents stale in-flight read from poisoning cache after a concurrent mutation invalidation', async () => {
-    const cache = new ReadCacheService({ defaultTtlMs: 10_000 });
+    const cache = ReadCacheService.createWithOptions({ defaultTtlMs: 10_000 });
     let resolveSlowRead!: (v: { price: number }) => void;
 
     const slowReadPromise = cache.getOrSet(
@@ -94,7 +110,7 @@ describe('ReadCacheService', () => {
   });
 
   it('refreshes cleanly after TTL expires and supports auth user invalidation', async () => {
-    const cache = new ReadCacheService({ defaultTtlMs: 30, authTtlMs: 10_000 });
+    const cache = ReadCacheService.createWithOptions({ defaultTtlMs: 30, authTtlMs: 10_000 });
     let calls = 0;
 
     const first = await cache.getOrSet(
