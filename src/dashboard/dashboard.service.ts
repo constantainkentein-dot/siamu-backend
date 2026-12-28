@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { ReadCacheService } from '../common/cache/read-cache.service.js';
 import {
   addDays,
   formatDateOnly,
@@ -20,10 +21,23 @@ export class DashboardService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly pengaturan: PengaturanService,
+    @Optional() private readonly readCache?: ReadCacheService,
   ) {}
 
   async getSummary(tanggal?: string, warungId?: string | null) {
     const todayStr = tanggal ?? getJakartaDateString();
+    const compute = () => this.computeSummary(todayStr, warungId);
+
+    if (!this.readCache) {
+      return compute();
+    }
+    return this.readCache.getOrSet(
+      { namespace: 'dashboard', warungId, key: todayStr },
+      compute,
+    );
+  }
+
+  private async computeSummary(todayStr: string, warungId?: string | null) {
     const todayDate = parseDateOnly(todayStr);
     const ambangHari = await this.pengaturan.get('ambang_kedaluwarsa_hari');
     const expiryLimitDate = parseDateOnly(addDays(todayStr, ambangHari));
@@ -58,7 +72,14 @@ export class DashboardService {
           qtySisa: { gt: 0 },
           ...(warungId ? { bahan: { warungId } } : {}),
         },
-        include: { bahan: { select: { id: true, nama: true, satuanDasar: true } } },
+        select: {
+          id: true,
+          bahanId: true,
+          qtySisa: true,
+          hargaPerSatuanDasar: true,
+          tglKedaluwarsa: true,
+          bahan: { select: { id: true, nama: true, satuanDasar: true } },
+        },
         orderBy: { tglKedaluwarsa: 'asc' },
       }),
       this.prisma.menuHarian.findFirst({

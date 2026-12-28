@@ -1,5 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
+import { ReadCacheService } from '../common/cache/read-cache.service.js';
 import { DecideApprovalDto } from './approval.schemas.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import { hashCanonical } from '../common/utils/math.util.js';
@@ -26,17 +27,25 @@ export class ApprovalService {
     private readonly prisma: PrismaService,
     private readonly pengaturan: PengaturanService,
     @Optional() private readonly auditService?: AuditService,
+    @Optional() private readonly readCache?: ReadCacheService,
   ) {}
 
   list(status?: StatusApproval, warungId?: string | null) {
-    return this.prisma.approval.findMany({
-      where: {
-        ...(status ? { status } : {}),
-        ...(warungId ? { warungId } : {}),
-      },
-      orderBy: { dimintaPada: 'desc' },
-      take: 100,
-    });
+    const load = () =>
+      this.prisma.approval.findMany({
+        where: {
+          ...(status ? { status } : {}),
+          ...(warungId ? { warungId } : {}),
+        },
+        orderBy: { dimintaPada: 'desc' },
+        take: 100,
+      });
+
+    if (!this.readCache) return load();
+    return this.readCache.getOrSet(
+      { namespace: 'approval', warungId, key: status ?? 'all' },
+      load,
+    );
   }
 
   async requestApprovalInTx(

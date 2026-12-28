@@ -6,6 +6,8 @@ import { AppService } from './app.service.js';
 import { ApprovalModule } from './approval/approval.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { CacheInvalidationInterceptor } from './common/cache/cache-invalidation.interceptor.js';
+import { ReadCacheModule } from './common/cache/read-cache.module.js';
 import { IdempotencyInterceptor } from './common/interceptors/idempotency.interceptor.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
 import { DemoModule } from './demo/demo.module.js';
@@ -26,6 +28,7 @@ import { StorageModule } from './storage/storage.module.js';
 @Module({
   imports: [
     PrismaModule,
+    ReadCacheModule,
     StorageModule,
     PengaturanModule,
     AuditModule,
@@ -51,6 +54,10 @@ import { StorageModule } from './storage/storage.module.js';
     {
       provide: APP_INTERCEPTOR,
       useClass: IdempotencyInterceptor,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: CacheInvalidationInterceptor,
     },
   ],
 })

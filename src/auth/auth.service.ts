@@ -4,9 +4,11 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { ReadCacheService } from '../common/cache/read-cache.service.js';
 import { PeranPengguna } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
@@ -47,6 +49,7 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    @Optional() private readonly readCache?: ReadCacheService,
   ) {}
 
   async register(
@@ -224,6 +227,7 @@ export class AuthService {
         where: { penggunaId: userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      this.readCache?.invalidateUser(userId);
       return { success: true };
     }
 
@@ -235,6 +239,7 @@ export class AuthService {
       });
     }
 
+    this.readCache?.invalidateUser(userId);
     return { success: true };
   }
 
@@ -381,6 +386,7 @@ export class AuthService {
       return user;
     });
 
+    this.readCache?.invalidateUser(targetUserId);
     return this.toAuthenticatedUser(updated);
   }
 
@@ -437,6 +443,7 @@ export class AuthService {
       return user;
     });
 
+    this.readCache?.invalidateUser(targetUserId);
     return this.toAuthenticatedUser(updated);
   }
 

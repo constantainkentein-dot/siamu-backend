@@ -1,6 +1,7 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { ReadCacheService } from '../common/cache/read-cache.service.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import { KuesionerService } from '../kuesioner/kuesioner.service.js';
 import {
@@ -80,6 +81,7 @@ export class StokService {
     private readonly prisma: PrismaService,
     private readonly pengaturan: PengaturanService,
     @Optional() private readonly kuesionerService?: KuesionerService,
+    @Optional() private readonly readCache?: ReadCacheService,
   ) {}
 
   async createImpor(
@@ -484,66 +486,86 @@ export class StokService {
 
   async getStokSummary(tanggal?: string, warungId?: string | null) {
     const targetDateStr = tanggal ?? getJakartaDateString();
-    const targetDate = parseDateOnly(targetDateStr);
+    const load = async () => {
+      const targetDate = parseDateOnly(targetDateStr);
 
-    const bahanList = await this.prisma.bahan.findMany({
-      where: { aktif: true, ...(warungId ? { warungId } : {}) },
-      include: {
-        batches: {
-          where: {
-            status: StatusBatchStok.aktif,
-            qtySisa: { gt: 0 },
-            OR: [
-              { tglKedaluwarsa: null },
-              { tglKedaluwarsa: { gte: targetDate } },
-            ],
+      const bahanList = await this.prisma.bahan.findMany({
+        where: { aktif: true, ...(warungId ? { warungId } : {}) },
+        include: {
+          batches: {
+            where: {
+              status: StatusBatchStok.aktif,
+              qtySisa: { gt: 0 },
+              OR: [
+                { tglKedaluwarsa: null },
+                { tglKedaluwarsa: { gte: targetDate } },
+              ],
+            },
+            orderBy: [{ tglKedaluwarsa: 'asc' }, { tglMasuk: 'asc' }],
           },
-          orderBy: [{ tglKedaluwarsa: 'asc' }, { tglMasuk: 'asc' }],
         },
-      },
-      orderBy: { nama: 'asc' },
-    });
+        orderBy: { nama: 'asc' },
+      });
 
-    return {
-      tanggal: targetDateStr,
-      items: bahanList.map((b) => {
-        const totalTersedia = b.batches.reduce(
-          (sum, batch) => sum + Number(batch.qtySisa),
-          0,
-        );
-        return {
-          bahanId: b.id,
-          nama: b.nama,
-          satuanDasar: b.satuanDasar,
-          stokMinimum: Number(b.stokMinimum),
-          totalTersedia: roundHalfUpDecimals(totalTersedia, 3),
-          jumlahBatch: b.batches.length,
-        };
-      }),
+      return {
+        tanggal: targetDateStr,
+        items: bahanList.map((b) => {
+          const totalTersedia = b.batches.reduce(
+            (sum, batch) => sum + Number(batch.qtySisa),
+            0,
+          );
+          return {
+            bahanId: b.id,
+            nama: b.nama,
+            satuanDasar: b.satuanDasar,
+            stokMinimum: Number(b.stokMinimum),
+            totalTersedia: roundHalfUpDecimals(totalTersedia, 3),
+            jumlahBatch: b.batches.length,
+          };
+        }),
+      };
     };
+
+    if (!this.readCache) return load();
+    return this.readCache.getOrSet(
+      { namespace: 'stok_summary', warungId, key: targetDateStr },
+      load,
+    );
   }
 
   async listBatches(kedaluwarsaDalamHari?: number, warungId?: string | null) {
     const todayStr = getJakartaDateString();
-    const where: Prisma.BatchStokWhereInput = {
-      status: StatusBatchStok.aktif,
-      qtySisa: { gt: 0 },
-      ...(warungId ? { bahan: { warungId } } : {}),
+    const load = () => {
+      const where: Prisma.BatchStokWhereInput = {
+        status: StatusBatchStok.aktif,
+        qtySisa: { gt: 0 },
+        ...(warungId ? { bahan: { warungId } } : {}),
+      };
+
+      if (kedaluwarsaDalamHari !== undefined) {
+        const limitStr = addDays(todayStr, kedaluwarsaDalamHari);
+        where.tglKedaluwarsa = {
+          not: null,
+          lte: parseDateOnly(limitStr),
+        };
+      }
+
+      return this.prisma.batchStok.findMany({
+        where,
+        include: { bahan: true, supplier: true },
+        orderBy: [{ tglKedaluwarsa: 'asc' }, { tglMasuk: 'asc' }, { id: 'asc' }],
+      });
     };
 
-    if (kedaluwarsaDalamHari !== undefined) {
-      const limitStr = addDays(todayStr, kedaluwarsaDalamHari);
-      where.tglKedaluwarsa = {
-        not: null,
-        lte: parseDateOnly(limitStr),
-      };
-    }
-
-    return this.prisma.batchStok.findMany({
-      where,
-      include: { bahan: true, supplier: true },
-      orderBy: [{ tglKedaluwarsa: 'asc' }, { tglMasuk: 'asc' }, { id: 'asc' }],
-    });
+    if (!this.readCache) return load();
+    return this.readCache.getOrSet(
+      {
+        namespace: 'stok_batches',
+        warungId,
+        key: `${todayStr}:${kedaluwarsaDalamHari ?? 'all'}`,
+      },
+      load,
+    );
   }
 
   async createMutasiManual(

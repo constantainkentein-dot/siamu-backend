@@ -15,7 +15,14 @@ export class PrismaService
     if (!connectionString) {
       throw new Error('DATABASE_URL environment variable is not set');
     }
-    const pool = new Pool({ connectionString });
+    const rawPoolMax = Number(process.env.PG_POOL_MAX ?? 25);
+    const max = Number.isFinite(rawPoolMax) && rawPoolMax >= 5 ? rawPoolMax : 25;
+    const pool = new Pool({
+      connectionString,
+      max,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+    });
     const adapter = new PrismaPg(pool);
     super({ adapter });
     this.pool = pool;

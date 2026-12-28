@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { ReadCacheService } from '../common/cache/read-cache.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -42,25 +43,46 @@ export const DEFAULT_SETTINGS: DefaultSettings = {
 
 @Injectable()
 export class PengaturanService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly readCache?: ReadCacheService,
+  ) {}
 
   async getAll(): Promise<DefaultSettings & Record<string, unknown>> {
-    const rows = await this.prisma.pengaturan.findMany();
-    const merged: Record<string, unknown> = { ...DEFAULT_SETTINGS };
-    for (const row of rows) {
-      merged[row.kunci] = row.nilai;
-    }
-    return merged as DefaultSettings & Record<string, unknown>;
+    const load = async () => {
+      const rows = await this.prisma.pengaturan.findMany();
+      const merged: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+      for (const row of rows) {
+        merged[row.kunci] = row.nilai;
+      }
+      return merged as DefaultSettings & Record<string, unknown>;
+    };
+
+    if (!this.readCache) return load();
+    const ttlMs = this.readCache.getDefaultTtlMs() > 0 ? Math.max(this.readCache.getDefaultTtlMs() * 3, 30_000) : 0;
+    return this.readCache.getOrSet(
+      { namespace: 'pengaturan', key: 'all', ttlMs },
+      load,
+    );
   }
 
   async get<K extends keyof DefaultSettings>(
     kunci: K,
   ): Promise<DefaultSettings[K]> {
-    const row = await this.prisma.pengaturan.findUnique({ where: { kunci } });
-    if (!row) {
-      return DEFAULT_SETTINGS[kunci];
-    }
-    return row.nilai as DefaultSettings[K];
+    const load = async () => {
+      const row = await this.prisma.pengaturan.findUnique({ where: { kunci } });
+      if (!row) {
+        return DEFAULT_SETTINGS[kunci];
+      }
+      return row.nilai as DefaultSettings[K];
+    };
+
+    if (!this.readCache) return load();
+    const ttlMs = this.readCache.getDefaultTtlMs() > 0 ? Math.max(this.readCache.getDefaultTtlMs() * 3, 30_000) : 0;
+    return this.readCache.getOrSet(
+      { namespace: 'pengaturan', key: String(kunci), ttlMs },
+      load,
+    );
   }
 
   async updateMany(
@@ -88,6 +110,7 @@ export class PengaturanService {
         });
       }
     });
+    this.readCache?.invalidateNamespace('pengaturan');
     return this.getAll();
   }
 }

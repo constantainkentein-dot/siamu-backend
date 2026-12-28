@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { z } from 'zod';
+import { ReadCacheService } from '../common/cache/read-cache.service.js';
 import { DomainException } from '../common/exceptions/domain.exception.js';
 import { getJakartaDateString, parseDateOnly } from '../common/utils/date.util.js';
 import { Prisma, SatuanDasar } from '../generated/prisma/client.js';
@@ -19,24 +20,34 @@ import {
 
 @Injectable()
 export class MasterDataService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly readCache?: ReadCacheService,
+  ) {}
 
   // --- Bahan ---
   listBahan(limit = 50, cursor?: string, warungId?: string | null) {
-    return this.prisma.bahan.findMany({
-      where: warungId ? { warungId } : undefined,
-      take: limit,
-      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
-      include: { aliases: true, konversi: true },
-      orderBy: { id: 'asc' },
-    });
+    const load = () =>
+      this.prisma.bahan.findMany({
+        where: warungId ? { warungId } : undefined,
+        take: limit,
+        ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+        include: { aliases: true, konversi: true },
+        orderBy: { id: 'asc' },
+      });
+
+    if (!this.readCache) return load();
+    return this.readCache.getOrSet(
+      { namespace: 'bahan', warungId, key: `${limit}:${cursor ?? ''}` },
+      load,
+    );
   }
 
-  createBahan(
+  async createBahan(
     dto: z.infer<typeof createBahanSchema>,
     warungId?: string | null,
   ) {
-    return this.prisma.bahan.create({
+    const created = await this.prisma.bahan.create({
       data: {
         warungId: warungId ?? null,
         nama: dto.nama,
@@ -47,6 +58,8 @@ export class MasterDataService {
       },
       include: { aliases: true, konversi: true },
     });
+    this.readCache?.invalidateWarung(warungId);
+    return created;
   }
 
   async updateBahan(
@@ -120,20 +133,27 @@ export class MasterDataService {
 
   // --- Menu & Resep ---
   listMenu(limit = 50, cursor?: string, warungId?: string | null) {
-    return this.prisma.menu.findMany({
-      where: warungId ? { warungId } : undefined,
-      take: limit,
-      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
-      include: { resepItems: { include: { bahan: true } } },
-      orderBy: { id: 'asc' },
-    });
+    const load = () =>
+      this.prisma.menu.findMany({
+        where: warungId ? { warungId } : undefined,
+        take: limit,
+        ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+        include: { resepItems: { include: { bahan: true } } },
+        orderBy: { id: 'asc' },
+      });
+
+    if (!this.readCache) return load();
+    return this.readCache.getOrSet(
+      { namespace: 'menu', warungId, key: `${limit}:${cursor ?? ''}` },
+      load,
+    );
   }
 
-  createMenu(
+  async createMenu(
     dto: z.infer<typeof createMenuSchema>,
     warungId?: string | null,
   ) {
-    return this.prisma.menu.create({
+    const created = await this.prisma.menu.create({
       data: {
         warungId: warungId ?? null,
         nama: dto.nama,
@@ -150,6 +170,8 @@ export class MasterDataService {
       },
       include: { resepItems: true },
     });
+    this.readCache?.invalidateWarung(warungId);
+    return created;
   }
 
   async updateMenu(
@@ -217,20 +239,27 @@ export class MasterDataService {
 
   // --- Supplier & Harga Supplier ---
   listSupplier(limit = 50, cursor?: string, warungId?: string | null) {
-    return this.prisma.supplier.findMany({
-      where: warungId ? { warungId } : undefined,
-      take: limit,
-      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
-      include: { hargaSuppliers: { include: { bahan: true } } },
-      orderBy: { id: 'asc' },
-    });
+    const load = () =>
+      this.prisma.supplier.findMany({
+        where: warungId ? { warungId } : undefined,
+        take: limit,
+        ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+        include: { hargaSuppliers: { include: { bahan: true } } },
+        orderBy: { id: 'asc' },
+      });
+
+    if (!this.readCache) return load();
+    return this.readCache.getOrSet(
+      { namespace: 'supplier', warungId, key: `${limit}:${cursor ?? ''}` },
+      load,
+    );
   }
 
-  createSupplier(
+  async createSupplier(
     dto: z.infer<typeof createSupplierSchema>,
     warungId?: string | null,
   ) {
-    return this.prisma.supplier.create({
+    const created = await this.prisma.supplier.create({
       data: {
         warungId: warungId ?? null,
         nama: dto.nama,
@@ -240,6 +269,8 @@ export class MasterDataService {
         biayaKirim: dto.biayaKirim,
       },
     });
+    this.readCache?.invalidateWarung(warungId);
+    return created;
   }
 
   async updateSupplier(
