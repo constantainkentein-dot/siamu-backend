@@ -45,10 +45,17 @@ jobs:
     needs: build
     runs-on: [self-hosted, vostro]
     steps:
+      - uses: actions/checkout@v4
       - name: Deploy ke k3s
         env:
           KUBECONFIG: /home/gani/.kube/config
         run: |
           IMG="ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::7}"
-          kubectl -n kenstein set image deploy/siamu-api migrate=$IMG api=$IMG
-          kubectl -n kenstein rollout status deploy/siamu-api --timeout=300s
+          sed "s|ghcr.io/constantainkentein-dot/siamu-backend:latest|${IMG}|g" k8s/api.yaml | kubectl apply -f -
+          if ! kubectl -n kenstein rollout status deploy/siamu-api --timeout=300s; then
+            echo "=== Rollout failed diagnostics ==="
+            kubectl -n kenstein get resourcequota,pod,rs
+            kubectl -n kenstein describe deploy siamu-api | tail -n 30
+            kubectl -n kenstein logs deploy/siamu-api --tail=40 || true
+            exit 1
+          fi
