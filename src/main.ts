@@ -12,9 +12,13 @@ async function bootstrap() {
 
   app.setGlobalPrefix('api/v1', { exclude: ['/'] });
 
-  const corsOrigins = (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
+  const corsOrigins = (
+    process.env.CORS_ORIGIN ??
+    'https://siamu.yushaanet.web.id,http://localhost:5173'
+  )
     .split(',')
-    .map((origin) => origin.trim());
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
 
   app.enableCors({
     origin: corsOrigins,

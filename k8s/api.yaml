@@ -63,6 +63,8 @@ spec:
               value: production
             - name: PORT
               value: "3000"
+            - name: CORS_ORIGIN
+              value: https://siamu.yushaanet.web.id,http://localhost:5173
             - name: JWT_ACCESS_EXPIRES_IN
               value: 15m
             - name: JWT_REFRESH_EXPIRES_DAYS
