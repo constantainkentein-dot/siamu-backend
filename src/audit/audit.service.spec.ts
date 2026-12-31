@@ -101,4 +101,36 @@ describe('AuditService (FR-AUD-01..04)', () => {
     expect(check.brokenAtSeq).toBe(1);
     expect(hashCanonical({ a: 1 })).toBeTruthy();
   });
+
+  it('acquires pg_advisory_xact_lock inside a transaction when appending audit logs', async () => {
+    const execRaw = vi.fn().mockResolvedValue(1);
+    const tx = {
+      $executeRaw: execRaw,
+      auditLog: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+          id: 'audit-lock-1',
+          seq: 1,
+          ...data,
+        })),
+      },
+    };
+    const prismaWithTx = {
+      $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)),
+      auditLog: tx.auditLog,
+    };
+    const lockedService = new AuditService(prismaWithTx as unknown as PrismaService);
+
+    const row = await lockedService.append({
+      actorType: 'user',
+      actorId: 'u-1',
+      aksi: 'approval.diputuskan',
+      entitas: 'approval',
+      entitasId: 'app-1',
+    });
+
+    expect(prismaWithTx.$transaction).toHaveBeenCalledTimes(1);
+    expect(execRaw).toHaveBeenCalledTimes(1);
+    expect(row.hashSebelumnya).toBe('GENESIS');
+  });
 });

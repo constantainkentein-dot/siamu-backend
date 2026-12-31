@@ -19,7 +19,23 @@ export class AuditService {
   constructor(private readonly prisma: PrismaService) {}
 
   async append(params: AppendAuditParams, tx?: Prisma.TransactionClient) {
-    const db = tx ?? this.prisma;
+    if (!tx && typeof this.prisma.$transaction === 'function') {
+      return this.prisma.$transaction((innerTx) =>
+        this.appendInTx(params, innerTx),
+      );
+    }
+    return this.appendInTx(params, tx ?? this.prisma);
+  }
+
+  private async appendInTx(
+    params: AppendAuditParams,
+    db: Prisma.TransactionClient | PrismaService,
+  ) {
+    // Serialize hash-chain head reads/writes across concurrent transactions to prevent hash_sebelumnya forks.
+    if (typeof db.$executeRaw === 'function') {
+      await db.$executeRaw`SELECT pg_advisory_xact_lock(734291001)`;
+    }
+
     const prev = await db.auditLog.findFirst({
       orderBy: { seq: 'desc' },
       select: { hash: true },
